@@ -395,3 +395,41 @@ def test_search_library_and_saved_scope(library, wav_payload):
     }).json()
     assert {hit["video_id"] for hit in selection} == {first, second}
     assert client.post("/api/library/search", json={**query, "video_ids": []}).json() == []
+
+
+def test_compare_each_selected_video_and_validate_source_labels(library, wav_payload, monkeypatch):
+    client, service = library
+    names = ("Мост.wav", "Тоннель.wav", "Третий.wav")
+    videos = client.post("/api/videos/batch", files=[("files", (name, wav_payload)) for name in names]).json()
+    first, second, third = [item["video_id"] for item in videos]
+    for text in ("В первом ролике путь через мост.", "Во втором ролике путь через тоннель.", "Запасной маршрут."):
+        service.transcriber.text = text
+        assert service.process_next_job()
+
+    class ComparisonLLM:
+        def generate(self, messages, temperature=0.2, max_tokens=1200):
+            context = messages[-1]["content"]
+            assert "Третий.wav" not in context and "Запасной маршрут." not in context
+            assert "Мост.wav" in context and "Тоннель.wav" in context
+            assert "путь через мост" in context and "путь через тоннель" in context
+            if "ограничение высоты" in context:
+                return "У моста есть сведения о маршруте [S1]. Для тоннеля ограничение высоты не указано."
+            return "В первом ролике путь через мост [S1], во втором через тоннель [S2]. [S999]"
+
+    pipeline = VideoRAGPipeline(llm=ComparisonLLM(), library=service)
+    monkeypatch.setattr(web, "get_pipeline", lambda: pipeline)
+    ids = [first, second]
+    response = client.post("/api/chat/answer", json={
+        "video_ids": ids, "question": "Чем отличаются способы проезда?",
+    })
+    assert response.status_code == 200
+    assert "S999" not in response.json()["answer_text"]
+    assert [item["video_id"] for item in response.json()["sources"]] == ids
+    assert [item["seconds"] for item in response.json()["sources"]] == [1, 1]
+    collection = client.post("/api/collections", json={"title": "Сравнение", "video_ids": ids}).json()
+    limited = client.post("/api/chat/answer", json={
+        "collection_id": collection["collection_id"], "question": "Указано ограничение высоты?",
+    }).json()
+    assert "ограничение высоты не указано" in limited["answer_text"]
+    assert [item["video_id"] for item in limited["sources"]] == [first]
+    assert third not in {item["video_id"] for item in limited["sources"]}

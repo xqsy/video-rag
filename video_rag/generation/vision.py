@@ -13,6 +13,15 @@ VISUAL_REQUEST = re.compile(
     r"^\[\[(КАДР|СЕРИЯ)(?:\s+((?:\d{2,}:)?\d{2}:\d{2}))?\]\]",
     re.IGNORECASE,
 )
+SCOPED_VISUAL_REQUEST = re.compile(r"^\[\[(КАДР|СЕРИЯ)((?:\s+S\d+)+)\]\]", re.IGNORECASE)
+
+SCOPED_VISUAL_ROUTING = (
+    "\nСначала оцени, можно ли полностью ответить по речи и текстовым описаниям кадров. "
+    "Если достаточно текста, дай ответ сразу. Если нужно рассмотреть изображение, начни с "
+    "[[КАДР S1]] или [[СЕРИЯ S1]], где S1 обозначает источник, связанный с нужным моментом. "
+    "Для сопоставления изображений из двух роликов допустимо указать две метки, например "
+    "[[КАДР S1 S4]]. После маркера дай подтверждённую текстом часть ответа, если она есть."
+)
 
 VISUAL_ROUTING = (
     "\nСначала оцени, можно ли полностью ответить по речи и другим текстовым сведениям. "
@@ -66,12 +75,14 @@ def parse_visual_request(answer: str) -> tuple[bool, float | None, str] | None:
 
 def visual_answer_messages(
     messages: Sequence[Message], images: Sequence[tuple[FrameReference, Path]], excerpts: str,
+    labels: Sequence[str] | None = None,
 ) -> list[Message]:
     content = [{"type": "text", "text": (
         f"{messages[-1]['content']}\n\nРеплики в момент показа:\n{excerpts or 'Реплик в этом интервале нет.'}"
     )}]
-    for frame, path in images:
-        content.append({"type": "text", "text": f"Кадр [{format_timestamp(frame.seconds)}]"})
+    for index, (frame, path) in enumerate(images):
+        label = f"[{labels[index]}] " if labels else ""
+        content.append({"type": "text", "text": f"{label}Кадр [{format_timestamp(frame.seconds)}]"})
         content.append(image_part(path))
     return [
         {"role": "system", "content": (

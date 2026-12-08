@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from pathlib import Path
+import re
 
 from loguru import logger
 
@@ -20,11 +21,22 @@ from video_rag.generation.prompts import (
     render_retrieval_context,
     format_timestamp,
 )
-from video_rag.generation.vision import VISUAL_ROUTING, describe_frame_results, parse_visual_request, visual_answer_messages
+from video_rag.generation.vision import (
+    SCOPED_VISUAL_REQUEST,
+    SCOPED_VISUAL_ROUTING,
+    VISUAL_ROUTING,
+    describe_frame_results,
+    parse_visual_request,
+    visual_answer_messages,
+)
 from video_rag.ingest.frames import sample_chat_frames
 from video_rag.retrieval.dense import DenseRetriever
 from video_rag.schemas import Answer, Chunk, FrameReference, FrameResult, RetrievalResult, VideoMeta, VideoSource
 from video_rag.services import VideoLibraryService
+
+
+SOURCE_MARKER = re.compile(r"\[(S\d+)\]", re.IGNORECASE)
+VISUAL_UNAVAILABLE = "В доступных материалах недостаточно сведений, чтобы подтвердить визуальную деталь."
 
 
 class VideoRAGPipeline:
@@ -54,10 +66,11 @@ class VideoRAGPipeline:
             history=limited_history,
             max_turns=settings.retrieval_history_turns,
         )
-        results = self.retriever.retrieve(question=retrieval_query, video_id=video_id)
-        frame_hits = (
-            self.retriever.retrieve_frames(question, video_id, top_k=3) if self.library else []
-        )
+        if self.library:
+            results, frame_hits = self.retriever.retrieve_scope(retrieval_query, [video_id], top_k=5)
+        else:
+            results = self.retriever.retrieve(question=retrieval_query, video_id=video_id)
+            frame_hits = []
         frame_hits = [item for item in frame_hits if item.score >= settings.citation_score_threshold]
         if not results and not frame_hits:
             return Answer(
@@ -114,6 +127,108 @@ class VideoRAGPipeline:
             if score >= settings.citation_score_threshold
         ]
 
+    def answer_scope(
+        self, question: str, videos: Sequence[VideoMeta],
+        history: Sequence[tuple[str, str]] | None = None,
+    ) -> Answer:
+        history = limit_history(history, settings.history_max_turns)
+        query = build_retrieval_query(question, history, settings.retrieval_history_turns)
+        ready = {video.video_id: video for video in videos if video.status == "indexed"}
+        speech, frames = self.retriever.retrieve_scope(query, list(ready), per_video=True, top_k=3)
+        sources = {}
+        blocks = []
+        for video in videos:
+            candidates = [
+                self._speech_source(item, video) for item in speech
+                if item.chunk.video_id == video.video_id and item.score >= settings.citation_score_threshold
+            ] + [
+                self._frame_source(item, video) for item in frames
+                if item.frame.video_id == video.video_id and item.score >= settings.citation_score_threshold
+            ]
+            lines = [f"Видео «{video.title}»"]
+            if not candidates:
+                lines.append("Подтверждающих фрагментов не найдено.")
+            for source in candidates:
+                label = f"S{len(sources) + 1}"
+                sources[label] = source
+                kind = "Описание кадра" if source.frame_id else "Реплика"
+                lines.append(f"[{label}] {format_timestamp(source.seconds)}. {kind}. {source.text[:1500]}")
+            blocks.append("\n".join(lines))
+        if not sources:
+            titles = ", ".join(f"«{video.title}»" for video in videos)
+            return Answer(
+                video_id="", question=question,
+                answer_text=f"В области диалога ({titles}) не найдено подтверждающих фрагментов.",
+            )
+
+        messages = self._build_answer_messages(
+            question, "\n\n".join(blocks), history, response_language="русском", labeled_sources=True,
+        )
+        routing = [
+            {"role": "system", "content": messages[0]["content"] + SCOPED_VISUAL_ROUTING},
+            messages[-1],
+        ]
+        raw = self.llm.generate(routing, temperature=0.2, max_tokens=settings.answer_max_tokens).strip()
+        marker = SCOPED_VISUAL_REQUEST.match(raw)
+        images = []
+        if marker:
+            raw, images = self._scoped_visual_answer(
+                marker[1].upper() == "СЕРИЯ", marker[2].upper().split(), raw[marker.end():].strip(),
+                messages, sources, ready,
+            )
+        cited_labels = dict.fromkeys(label.upper() for label in SOURCE_MARKER.findall(raw))
+        cited_sources = [sources[label] for label in cited_labels if label in sources]
+        text = re.sub(r" +([,.!?])", r"\1", SOURCE_MARKER.sub("", raw))
+        return Answer(
+            video_id="", question=question,
+            answer_text=normalize_answer_text(text, question, response_language="русском"),
+            sources=cited_sources, frames=images,
+        )
+
+    def _scoped_visual_answer(
+        self, sequence: bool, requested: list[str], partial: str, messages,
+        sources: dict[str, VideoSource], videos: dict[str, VideoMeta],
+    ) -> tuple[str, list[FrameReference]]:
+        model = settings.openrouter_vision_model
+        if not model or not self.library:
+            return f"{partial}\n\n{VISUAL_UNAVAILABLE}".strip(), []
+        images = []
+        labels = []
+        excerpts = []
+        used = set()
+        for label in requested:
+            source = sources.get(label)
+            if source is None or source.video_id in used:
+                continue
+            video = videos[source.video_id]
+            frames, nearby = self._visual_evidence(
+                video, source.seconds, sequence, preferred_frame_id=source.frame_id,
+            )
+            if frames:
+                excerpts.append(f"Видео «{video.title}»\n{nearby}")
+            for frame, path in frames:
+                new_label = f"S{len(sources) + 1}"
+                sources[new_label] = VideoSource(
+                    video_id=video.video_id, title=video.title, seconds=frame.seconds,
+                    text=nearby, frame_id=frame.frame_id,
+                )
+                labels.append(new_label)
+                images.append((frame, path))
+            used.add(source.video_id)
+            if sequence or len(used) >= 2:
+                break
+        if not images:
+            return f"{partial}\n\n{VISUAL_UNAVAILABLE}".strip(), []
+        try:
+            content = self.llm.generate(
+                messages=visual_answer_messages(messages, images, "\n\n".join(excerpts), labels),
+                model=model, max_tokens=settings.answer_max_tokens,
+            )
+        except Exception:
+            logger.exception("Could not analyze frames in the selected videos")
+            return f"{partial}\n\n{VISUAL_UNAVAILABLE}".strip(), []
+        return content, [frame for frame, _ in images]
+
     @staticmethod
     def _speech_source(item: RetrievalResult, video: VideoMeta) -> VideoSource:
         return VideoSource(video_id=video.video_id, title=video.title, seconds=item.chunk.start, text=item.chunk.text)
@@ -142,45 +257,25 @@ class VideoRAGPipeline:
             requested_time is None or abs(requested_time - previous_time) <= 2
             or any(phrase in question.casefold() for phrase in ("после этого", "затем", "дальше", "потом", "after that"))
         )
-        matched_frames = self.library.repository.list_frames(video_id)
-        chosen = None
-        if not sequence:
-            if requested_time is not None:
-                nearby = [item for item in matched_frames if abs(item.seconds - requested_time) <= 2]
-                chosen = min(nearby, key=lambda item: abs(item.seconds - requested_time), default=None)
-            elif frame_hits:
-                chosen = frame_hits[0].frame
-            elif results:
-                chosen = next((item for item in matched_frames if item.chunk_id == results[0].chunk.chunk_id), None)
-
-        images = []
-        if chosen and Path(chosen.path).is_file():
-            images.append((FrameReference(**chosen.model_dump()), Path(chosen.path)))
-        else:
-            grounded_time = requested_time if requested_time is not None and any(
-                item.chunk.start - 1 <= requested_time <= item.chunk.end + 1 for item in results
-            ) else None
-            anchor = next(
-                (value for value in (
-                    previous_time if use_previous else None,
-                    grounded_time,
-                    frame_hits[0].frame.seconds if frame_hits else None,
-                    results[0].chunk.start if results else None,
-                ) if value is not None),
-                None,
-            )
-            if anchor is not None:
-                images = sample_chat_frames(video, anchor, sequence, prefer_after=use_previous)
+        grounded_time = requested_time if requested_time is not None and any(
+            item.chunk.start - 1 <= requested_time <= item.chunk.end + 1 for item in results
+        ) else None
+        anchor = next(
+            (value for value in (
+                previous_time if use_previous else None, grounded_time,
+                frame_hits[0].frame.seconds if frame_hits else None,
+                results[0].chunk.start if results else None,
+            ) if value is not None),
+            None,
+        )
+        if anchor is None:
+            return self._visual_unavailable(video_id, question, partial, results)
+        images, excerpts = self._visual_evidence(
+            video, anchor, sequence, prefer_after=use_previous,
+            preferred_chunk_id=results[0].chunk.chunk_id if results and requested_time is None else None,
+        )
         if not images:
             return self._visual_unavailable(video_id, question, partial, results)
-
-        transcript = self.library.load_transcript(video_id)
-        first, last = images[0][0].seconds, images[-1][0].seconds
-        excerpts = "\n".join(
-            f"[{format_timestamp(item.start)}] {item.text}"
-            for item in (transcript.segments if transcript else [])
-            if item.start <= last + 2 and item.end >= first - 2
-        )
         try:
             content = self.llm.generate(
                 messages=visual_answer_messages(messages, images, excerpts),
@@ -199,11 +294,43 @@ class VideoRAGPipeline:
             text = f"{text}\n\nКадры {' '.join(f'[{item}]' for item in citations)}"
         return Answer(video_id=video_id, question=question, answer_text=text, citations=citations, frames=frames)
 
+    def _visual_evidence(
+        self, video: VideoMeta, anchor: float, sequence: bool, *,
+        prefer_after: bool = False, preferred_frame_id: str | None = None,
+        preferred_chunk_id: str | None = None,
+    ) -> tuple[list[tuple[FrameReference, Path]], str]:
+        images = []
+        if not sequence:
+            frames = [
+                item for item in self.library.repository.list_frames(video.video_id)
+                if Path(item.path).is_file() and (
+                    abs(item.seconds - anchor) <= 2 or item.frame_id == preferred_frame_id
+                    or item.chunk_id == preferred_chunk_id
+                )
+            ]
+            chosen = min(
+                frames, key=lambda item: (item.frame_id != preferred_frame_id, abs(item.seconds - anchor)),
+                default=None,
+            )
+            if chosen:
+                images = [(FrameReference(**chosen.model_dump()), Path(chosen.path))]
+        if not images:
+            images = sample_chat_frames(video, anchor, sequence, prefer_after)
+        if not images:
+            return [], ""
+        transcript = self.library.load_transcript(video.video_id)
+        first, last = images[0][0].seconds, images[-1][0].seconds
+        excerpts = "\n".join(
+            f"[{format_timestamp(item.start)}] {item.text}"
+            for item in (transcript.segments if transcript else [])
+            if item.start <= last + 2 and item.end >= first - 2
+        )
+        return images, excerpts
+
     def _visual_unavailable(
         self, video_id: str, question: str, partial: str, results: Sequence[RetrievalResult],
     ) -> Answer:
-        message = "В доступных материалах недостаточно сведений, чтобы подтвердить визуальную деталь."
-        text = f"{partial}\n\n{message}" if partial else message
+        text = f"{partial}\n\n{VISUAL_UNAVAILABLE}".strip()
         return Answer(
             video_id=video_id, question=question, answer_text=text,
             citations=verify_citations(partial, results),

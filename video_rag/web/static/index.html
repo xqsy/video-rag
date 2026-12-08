@@ -24,6 +24,13 @@
         </nav>
 
         <section class="sidebar-block compact">
+          <label for="dialogue-scope">Область диалога</label>
+          <select id="dialogue-scope"></select>
+          <label for="dialogue-videos" id="dialogue-videos-label" class="hidden">Видео в диалоге</label>
+          <select id="dialogue-videos" class="hidden" multiple size="4"></select>
+        </section>
+
+        <section class="sidebar-block compact">
           <label for="video-select">Видео</label>
           <select id="video-select"></select>
         </section>
@@ -157,6 +164,7 @@
                   <select id="collection-videos" size="5" multiple></select>
                 </label>
                 <button type="submit">Сохранить подборку</button>
+                <button id="open-collection-chat" type="button" class="secondary" disabled>Открыть в чате</button>
               </form>
             </article>
 
