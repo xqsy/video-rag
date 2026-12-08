@@ -53,13 +53,15 @@ class VideoRAGPipeline:
             )
 
         context = self._render_retrieval_context(results)
-        messages = self._build_answer_messages(question=question, context=context, history=limited_history)
+        messages = self._build_answer_messages(
+            question=question, context=context, history=limited_history, response_language="русском",
+        )
         raw_answer = self.llm.generate(
             messages=messages,
             temperature=0.2,
             max_tokens=settings.answer_max_tokens,
         )
-        normalized_answer = normalize_answer_text(raw_answer, question)
+        normalized_answer = normalize_answer_text(raw_answer, question, response_language="русском")
         answer_text, citations = self._attach_fallback_citations(normalized_answer, results)
         return Answer(
             video_id=video_id,

@@ -8,6 +8,7 @@ import pytest
 
 from video_rag.config import settings
 from video_rag.ingest.asr import TranscriptionResult, TranscriptionSegment
+from video_rag.pipeline import VideoRAGPipeline
 from video_rag.retrieval.dense import DenseRetriever
 from video_rag.services import VideoLibraryService
 from video_rag.storage.sqlite import VideoLibraryRepository
@@ -45,6 +46,16 @@ class FixtureEmbedder:
         return [1.0, 0.0]
 
 
+class FixtureLLM:
+    def generate(self, messages, temperature=0.2, max_tokens=1200):
+        assert "на русском языке" in messages[0]["content"]
+        prompt = messages[-1]["content"]
+        assert "Trasa prowadzi przez most." in prompt
+        if "Сформируй структурированный конспект" in prompt:
+            return "Тезисы\n- Маршрут идёт через мост.\nТаймлайн\n- [00:01] Маршрут"
+        return "Маршрут идёт через мост [00:01]."
+
+
 @pytest.fixture
 def library(tmp_path, monkeypatch):
     for name in ("videos", "audio", "transcripts", "chroma"):
@@ -55,6 +66,9 @@ def library(tmp_path, monkeypatch):
         retriever=DenseRetriever(embedder=FixtureEmbedder()), transcriber=FixtureTranscriber(),
     )
     monkeypatch.setattr(web, "get_library_service", lambda: service)
+    monkeypatch.setattr(
+        web, "get_pipeline", lambda: VideoRAGPipeline(retriever=service.retriever, llm=FixtureLLM()),
+    )
     return TestClient(web.app), service
 
 
@@ -100,3 +114,23 @@ def test_batch_retry_and_collection_persist(library, wav_payload):
     assert updated.status_code == 200
     reopened = VideoLibraryRepository(Path(service.repository.db_path))
     assert reopened.list_collections()[-1].model_dump() == updated.json()
+
+
+def test_original_language_and_russian_chat_and_summary(library, wav_payload):
+    client, service = library
+    files = [("files", ("polski.wav", wav_payload))]
+    for form, requested_language in (({}, None), ({"language": " PL "}, "pl")):
+        video_id = client.post("/api/videos/batch", files=files, data=form).json()[0]["video_id"]
+        assert service.process_next_job()
+        assert service.transcriber.languages[video_id] == requested_language
+        transcript = client.get(f"/api/videos/{video_id}/transcript/json").json()
+        assert transcript["language"] == "pl"
+        assert transcript["segments"][0]["text"] == "Trasa prowadzi przez most."
+        answer = client.post("/api/chat/answer", json={
+            "video_id": video_id, "question": "Где проходит маршрут?",
+        }).json()
+        assert answer["citations"] == ["00:01"]
+        assert answer["answer_text"] == "Маршрут идёт через мост [00:01]."
+        summary = client.post(f"/api/videos/{video_id}/summary").json()
+        assert "Маршрут идёт через мост." in summary["summary"]
+        assert client.get(f"/api/videos/{video_id}/summary").json() == summary

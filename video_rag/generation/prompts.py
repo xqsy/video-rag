@@ -237,9 +237,9 @@ def normalize_summary_structure(text: str, response_language: str = "русск�
     return "\n\n".join(blocks)
 
 
-def normalize_answer_text(text: str, question: str) -> str:
+def normalize_answer_text(text: str, question: str, response_language: str | None = None) -> str:
     normalized = text.strip()
-    if infer_response_language(question) != "русском":
+    if (response_language or infer_response_language(question)) != "русском":
         return normalized
 
     for pattern, replacement in RUSSIAN_ANSWER_REPLACEMENTS:
@@ -253,15 +253,19 @@ def build_answer_messages(
     question: str,
     context: str,
     history: Sequence[tuple[str, str]] | None = None,
+    response_language: str | None = None,
 ) -> list[dict[str, str]]:
     history_block = render_history(history)
-    response_language = infer_response_language(question)
+    language_rule = ""
+    if response_language is None:
+        language_rule = "Язык ответа определяется только языком вопроса пользователя. "
+        response_language = infer_response_language(question)
 
     system_prompt = (
         "Ты ассистент по анализу видео. Отвечай только на основе предоставленного контекста. "
         "Если данных недостаточно, прямо скажи об этом. Таймкоды указывай только тогда, когда в контексте "
         "есть подходящий подтверждающий фрагмент. Используй формат [mm:ss] или [hh:mm:ss]. "
-        f"Язык ответа определяется только языком вопроса пользователя. Независимо от языка аудио, транскрипта или контекста, "
+        f"{language_rule}Независимо от языка аудио, транскрипта или контекста, "
         f"итоговый ответ должен быть полностью на {response_language} языке. "
         "Не выдумывай факты и не ссылайся на моменты, которых нет в контексте. "
         "Не используй английские слова и фразы в тексте ответа, кроме имён собственных, названий продуктов, брендов и API. "

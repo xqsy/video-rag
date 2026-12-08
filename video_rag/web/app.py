@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 from functools import lru_cache
 from mimetypes import guess_type
 from pathlib import Path
+import re
 from sqlite3 import IntegrityError
 from threading import Event, Thread
 
@@ -88,6 +89,13 @@ class AnswerPayload(BaseModel):
     citations: list[str]
 
 
+def parse_language(value: str) -> str | None:
+    code = value.strip().lower()
+    if code and not re.fullmatch(r"[a-z]{2,3}", code):
+        raise HTTPException(status_code=422, detail="Введите код языка, например pl, или оставьте поле пустым.")
+    return code or None
+
+
 @lru_cache(maxsize=1)
 def get_library_service() -> VideoLibraryService:
     return VideoLibraryService()
@@ -115,6 +123,7 @@ def upload_video(
     language: str = Form(""),
 ) -> VideoMeta:
     filename = file.filename or "video.bin"
+    language_code = parse_language(language)
     payload = file.file.read()
     file.file.close()
     if not payload:
@@ -126,7 +135,7 @@ def upload_video(
         video = service.ingest_file(
             saved_path,
             profile=profile,
-            language=language.strip() or None,
+            language=language_code,
             title=filename,
         )
     except Exception as exc:
@@ -143,7 +152,7 @@ def upload_batch(
 ) -> list[VideoMeta]:
     return get_library_service().save_batch(
         [(Path(file.filename or "video.bin").name, file.file) for file in files],
-        profile, language.strip() or None, collection_title.strip() or None,
+        profile, parse_language(language), collection_title.strip() or None,
     )
 
 

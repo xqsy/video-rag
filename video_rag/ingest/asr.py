@@ -54,7 +54,9 @@ class WhisperTranscriber:
         model_name = self._resolve_model_name(profile)
         cache_path = self._cache_path(video_id=video_id, model_name=model_name, profile=profile)
         if cache_path.exists() and not force:
-            return self._load_cache(cache_path)
+            cached = self._load_cache(cache_path)
+            if not language or cached.language == language:
+                return cached
 
         try:
             from faster_whisper import WhisperModel
