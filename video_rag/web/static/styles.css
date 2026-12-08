@@ -520,7 +520,23 @@ select {
 
 .grid-library > :has(.library-list) {
   grid-column: 2;
-  grid-row: 1 / span 2;
+  grid-row: 1 / span 3;
+}
+
+.search-results {
+  display: grid;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.search-results .secondary {
+  justify-content: start;
+  width: 100%;
+}
+
+.search-results p {
+  margin: 0.4rem 0 0;
+  overflow-wrap: anywhere;
 }
 
 .library-meta,

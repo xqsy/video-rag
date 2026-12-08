@@ -12,14 +12,14 @@ from threading import Event, Thread
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from loguru import logger
 
 from video_rag.generation.citations import parse_timecode
 from video_rag.ingest.asr import ASRProfile
 from video_rag.ingest.youtube import parse_youtube_id
 from video_rag.pipeline import VideoRAGPipeline
-from video_rag.schemas import FrameReference, VideoCollection, VideoMeta
+from video_rag.schemas import FrameReference, VideoCollection, VideoMeta, VideoSource
 from video_rag.services import VideoLibraryService
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -98,6 +98,23 @@ class CollectionRequest(BaseModel):
 class YouTubeRequest(BaseModel):
     url: str = Field(min_length=1, max_length=2048)
     allow_audio_download: bool = False
+
+
+class VideoScopeRequest(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    video_ids: list[str] | None = None
+    collection_id: int | None = Field(default=None, ge=1)
+
+    @model_validator(mode="after")
+    def single_scope(self):
+        if self.video_ids is not None and self.collection_id is not None:
+            raise ValueError("Выберите отдельные видео или одну подборку.")
+        return self
+
+
+class LibrarySearchRequest(VideoScopeRequest):
+    question: str = Field(min_length=1, max_length=4000)
 
 
 class AnswerPayload(BaseModel):
@@ -311,6 +328,15 @@ def answer_question(request: AnswerRequest) -> AnswerPayload:
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Ошибка генерации ответа: {exc}") from exc
     return AnswerPayload(answer_text=answer.answer_text, citations=answer.citations, frames=answer.frames)
+
+
+@app.post("/api/library/search", response_model=list[VideoSource])
+def search_library(request: LibrarySearchRequest) -> list[VideoSource]:
+    try:
+        videos = get_library_service().select_videos(request.video_ids, request.collection_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return get_pipeline().search_library(request.question, videos)
 
 
 @app.get("/api/videos/{video_id}/transcript/json")

@@ -161,6 +161,22 @@
             </article>
 
             <article class="panel">
+              <h3>Поиск по библиотеке</h3>
+              <form id="library-search-form" class="stack-form">
+                <label>
+                  Где искать
+                  <select id="library-search-scope"></select>
+                </label>
+                <label>
+                  Запрос
+                  <input id="library-search-question" type="search" required maxlength="4000" placeholder="Где показывали карту объезда?" />
+                </label>
+                <button type="submit">Найти моменты</button>
+              </form>
+              <div id="library-search-results" class="search-results" aria-live="polite"></div>
+            </article>
+
+            <article class="panel">
               <div class="panel-title-row">
                 <h3>Видео в библиотеке</h3>
                 <span id="library-count" class="muted">0</span>

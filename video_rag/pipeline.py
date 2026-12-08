@@ -23,7 +23,7 @@ from video_rag.generation.prompts import (
 from video_rag.generation.vision import VISUAL_ROUTING, describe_frame_results, parse_visual_request, visual_answer_messages
 from video_rag.ingest.frames import sample_chat_frames
 from video_rag.retrieval.dense import DenseRetriever
-from video_rag.schemas import Answer, Chunk, FrameReference, FrameResult, RetrievalResult
+from video_rag.schemas import Answer, Chunk, FrameReference, FrameResult, RetrievalResult, VideoMeta, VideoSource
 from video_rag.services import VideoLibraryService
 
 
@@ -99,6 +99,30 @@ class VideoRAGPipeline:
             question=question,
             answer_text=answer_text,
             citations=citations,
+        )
+
+    def search_library(self, question: str, videos: Sequence[VideoMeta]) -> list[VideoSource]:
+        ready = {video.video_id: video for video in videos if video.status == "indexed"}
+        speech, frames = self.retriever.retrieve_scope(question, list(ready))
+        ranked = [
+            (item.score, self._speech_source(item, ready[item.chunk.video_id])) for item in speech
+        ] + [
+            (item.score, self._frame_source(item, ready[item.frame.video_id])) for item in frames
+        ]
+        return [
+            source for score, source in sorted(ranked, key=lambda item: item[0], reverse=True)[:10]
+            if score >= settings.citation_score_threshold
+        ]
+
+    @staticmethod
+    def _speech_source(item: RetrievalResult, video: VideoMeta) -> VideoSource:
+        return VideoSource(video_id=video.video_id, title=video.title, seconds=item.chunk.start, text=item.chunk.text)
+
+    @staticmethod
+    def _frame_source(item: FrameResult, video: VideoMeta) -> VideoSource:
+        return VideoSource(
+            video_id=video.video_id, title=video.title, seconds=item.frame.seconds,
+            text=item.frame.description, frame_id=item.frame.frame_id,
         )
 
     def _answer_with_images(

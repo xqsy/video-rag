@@ -6,6 +6,14 @@ from video_rag.config import settings
 from video_rag.schemas import Chunk, FrameResult, KeyFrame, RetrievalResult
 
 
+def video_filter(video_id: str | None, video_ids: Sequence[str] | None) -> dict | None:
+    if video_id:
+        return {"video_id": video_id}
+    if video_ids:
+        return {"video_id": {"$in": list(video_ids)}}
+    return None
+
+
 class ChromaVectorStore:
     def __init__(self, collection_name: str | None = None) -> None:
         settings.ensure_directories()
@@ -45,11 +53,15 @@ class ChromaVectorStore:
         query_embedding: Sequence[float],
         video_id: str | None = None,
         top_k: int | None = None,
+        *,
+        video_ids: Sequence[str] | None = None,
     ) -> list[RetrievalResult]:
+        if video_ids is not None and not video_ids:
+            return []
         response = self._collection.query(
             query_embeddings=[list(query_embedding)],
             n_results=top_k or settings.retrieval_top_k,
-            where={"video_id": video_id} if video_id else None,
+            where=video_filter(video_id, video_ids),
         )
         ids = response.get("ids", [[]])[0]
         documents = response.get("documents", [[]])[0]
@@ -131,10 +143,13 @@ class ChromaFrameStore:
 
     def search(
         self, query_embedding: Sequence[float], video_id: str | None = None, top_k: int = 5,
+        *, video_ids: Sequence[str] | None = None,
     ) -> list[FrameResult]:
+        if video_ids is not None and not video_ids:
+            return []
         response = self._collection.query(
             query_embeddings=[list(query_embedding)], n_results=top_k,
-            where={"video_id": video_id} if video_id else None,
+            where=video_filter(video_id, video_ids),
         )
         return [
             FrameResult(frame=KeyFrame(**metadata, description=text), score=1.0 - distance)

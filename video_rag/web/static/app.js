@@ -47,6 +47,10 @@ const elements = {
   collectionEditor: document.getElementById("collection-editor"),
   collectionTitle: document.getElementById("collection-title"),
   collectionVideos: document.getElementById("collection-videos"),
+  librarySearchForm: document.getElementById("library-search-form"),
+  librarySearchScope: document.getElementById("library-search-scope"),
+  librarySearchQuestion: document.getElementById("library-search-question"),
+  librarySearchResults: document.getElementById("library-search-results"),
   libraryCount: document.getElementById("library-count"),
   libraryList: document.getElementById("library-list"),
   chatTemplate: document.getElementById("chat-message-template"),
@@ -701,6 +705,14 @@ function renderCollectionEditor(loadCollection = false) {
     option.selected = selected.includes(video.video_id);
     elements.collectionVideos.add(option);
   });
+  const searchScope = elements.librarySearchScope.value;
+  elements.librarySearchScope.replaceChildren(new Option("Вся библиотека", ""));
+  state.collections.forEach((item) => {
+    elements.librarySearchScope.add(new Option(item.title, item.collection_id));
+  });
+  if (state.collections.some((item) => String(item.collection_id) === searchScope)) {
+    elements.librarySearchScope.value = searchScope;
+  }
 }
 
 async function submitCollection(event) {
@@ -729,10 +741,19 @@ async function submitCollection(event) {
 async function jumpToCitation(citation, videoId = state.selectedVideoId) {
   const video = state.videos.find((item) => item.video_id === videoId);
   if (!video) {
+    setStatus("Видео больше не доступно.", true);
     return;
   }
   try {
+    if (state.selectedVideoId !== videoId || state.activeTab !== "chat") {
+      state.selectedVideoId = videoId;
+      populateVideoSelect();
+      selectTab("chat");
+      renderChat();
+      renderSummary();
+    }
     const data = await apiJson(`/api/videos/${encodeURIComponent(video.video_id)}/jump/${encodeURIComponent(citation)}`);
+    if (state.selectedVideoId !== videoId) return;
     if (video.youtube_id) {
       const session = state.youtubeSession;
       if (session?.id === video.youtube_id) seekYouTube(session, Number(data.seconds));
@@ -742,6 +763,53 @@ async function jumpToCitation(citation, videoId = state.selectedVideoId) {
     elements.videoPlayer.play().catch(() => {});
   } catch (error) {
     setStatus(error.message, true);
+  }
+}
+
+function sourceButton(source) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "secondary";
+  const timecode = formatDuration(source.seconds);
+  button.textContent = `${source.title} · ${timecode}`;
+  button.addEventListener("click", () => jumpToCitation(timecode, source.video_id));
+  return button;
+}
+
+async function submitLibrarySearch(event) {
+  event.preventDefault();
+  const question = elements.librarySearchQuestion.value.trim();
+  if (!question) return;
+  const button = elements.librarySearchForm.querySelector("button");
+  const scope = elements.librarySearchScope.value;
+  setBusy(button, true);
+  elements.librarySearchResults.textContent = "Ищу подходящие моменты…";
+  try {
+    const hits = await apiJson("/api/library/search", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ question, ...(scope ? { collection_id: Number(scope) } : {}) }),
+    });
+    elements.librarySearchResults.replaceChildren();
+    if (!hits.length) elements.librarySearchResults.textContent = "Подходящих моментов не найдено.";
+    hits.forEach((hit) => {
+      const card = document.createElement("article");
+      card.className = "library-card";
+      const excerpt = document.createElement("p");
+      excerpt.textContent = hit.text;
+      card.append(sourceButton(hit), excerpt);
+      if (hit.frame_id) {
+        const figure = document.createElement("figure");
+        figure.className = "key-frame";
+        figure.append(frameImage({ ...hit, description: hit.text }, hit.video_id));
+        card.append(figure);
+      }
+      elements.librarySearchResults.append(card);
+    });
+  } catch (error) {
+    elements.librarySearchResults.textContent = error.message;
+  } finally {
+    setBusy(button, false);
   }
 }
 
@@ -1029,6 +1097,7 @@ function attachEvents() {
   elements.uploadMode.addEventListener("change", updateUploadMode);
   elements.collectionEditor.addEventListener("change", () => renderCollectionEditor(true));
   elements.collectionForm.addEventListener("submit", submitCollection);
+  elements.librarySearchForm.addEventListener("submit", submitLibrarySearch);
   elements.generateSummary.addEventListener("click", generateSummary);
   elements.clearChat.addEventListener("click", clearChat);
 }

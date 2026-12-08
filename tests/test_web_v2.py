@@ -283,6 +283,8 @@ def test_frame_description_is_searchable_and_replaced(library, map_payload, monk
     assert hit.frame.seconds == 1.7
     assert hit.frame.excerpt == "Посмотрите на карту."
     assert hit.frame.chunk_id == service.retriever.store.list_chunks(video_id)[0].chunk_id
+    result = client.post("/api/library/search", json={"question": "Что показали на Лесной?"}).json()
+    assert result[0]["frame_id"] == hit.frame.frame_id
     summary = client.post(f"/api/videos/{video_id}/summary").json()
     [frame] = summary["frames"]
     assert frame["frame_id"] == hit.frame.frame_id
@@ -370,3 +372,26 @@ def test_visual_chat_routes_speech_images_and_follow_up(library, map_payload, mo
     assert [item["text"] for item in parts[1::2]] == ["Кадр [00:01]", "Кадр [00:04]", "Кадр [00:06]"]
     for frame in follow_up["frames"]:
         assert client.get(f"/api/videos/{video_id}/frames/{frame['frame_id']}").status_code == 200
+
+
+def test_search_library_and_saved_scope(library, wav_payload):
+    client, service = library
+    videos = client.post("/api/videos/batch", files=[
+        ("files", (name, wav_payload)) for name in ("Север.wav", "Юг.wav", "Центр.wav", "Очередь.wav")
+    ]).json()
+    for _ in range(3):
+        assert service.process_next_job()
+    first, second, third, queued = [video["video_id"] for video in videos]
+    query = {"question": "Где говорили о маршруте через мост?"}
+    global_hits = client.post("/api/library/search", json=query).json()
+    assert {hit["video_id"] for hit in global_hits} == {first, second, third}
+    assert {hit["title"] for hit in global_hits} == {"Север.wav", "Юг.wav", "Центр.wav"}
+    assert all(hit["seconds"] == 1 for hit in global_hits)
+    collection = client.post("/api/collections", json={
+        "title": "Два маршрута", "video_ids": [first, second, queued],
+    }).json()
+    selection = client.post("/api/library/search", json={
+        **query, "collection_id": collection["collection_id"],
+    }).json()
+    assert {hit["video_id"] for hit in selection} == {first, second}
+    assert client.post("/api/library/search", json={**query, "video_ids": []}).json() == []

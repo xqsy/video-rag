@@ -38,6 +38,21 @@ class DenseRetriever:
             return []
         return self.frames.search(self.embedder.embed_query(question), video_id, top_k)
 
+    def retrieve_scope(
+        self, question: str, video_ids: Sequence[str], *, per_video: bool = False, top_k: int = 10,
+    ) -> tuple[list[RetrievalResult], list[FrameResult]]:
+        if not video_ids:
+            return [], []
+        embedding = self.embedder.embed_query(question)
+        speech = []
+        frames = []
+        scopes = [[video_id] for video_id in video_ids] if per_video else [video_ids]
+        for scope in scopes:
+            speech.extend(self.store.search(embedding, top_k=top_k, video_ids=scope))
+            if self.frames is not None:
+                frames.extend(self.frames.search(embedding, top_k=top_k, video_ids=scope))
+        return speech, frames
+
     def retrieve(
         self,
         question: str,

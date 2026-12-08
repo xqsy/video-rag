@@ -224,6 +224,23 @@ class VideoLibraryService:
     def list_videos(self) -> list[VideoMeta]:
         return self.repository.list_videos()
 
+    def select_videos(
+        self, video_ids: Sequence[str] | None = None, collection_id: int | None = None,
+    ) -> list[VideoMeta]:
+        videos = {video.video_id: video for video in self.list_videos()}
+        if collection_id is not None:
+            collection = next((
+                item for item in self.repository.list_collections() if item.collection_id == collection_id
+            ), None)
+            if collection is None:
+                raise LookupError("Подборка не найдена.")
+            return [videos[video_id] for video_id in collection.video_ids if video_id in videos]
+        if video_ids is None:
+            return list(videos.values())
+        if any(video_id not in videos for video_id in video_ids):
+            raise LookupError("Некоторые выбранные видео отсутствуют в библиотеке.")
+        return [videos[video_id] for video_id in dict.fromkeys(video_ids)]
+
     def get_video(self, video_id: str) -> VideoMeta | None:
         return self.repository.get_video(video_id)
 

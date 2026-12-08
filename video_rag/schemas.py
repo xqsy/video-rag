@@ -56,6 +56,14 @@ class FrameResult(BaseModel):
     score: float
 
 
+class VideoSource(BaseModel):
+    video_id: str
+    title: str
+    seconds: float = Field(ge=0)
+    text: str
+    frame_id: str | None = None
+
+
 class RetrievalResult(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)
 
@@ -72,3 +80,4 @@ class Answer(BaseModel):
     answer_text: str
     citations: list[str] = Field(default_factory=list)
     frames: list[FrameReference] = Field(default_factory=list)
+    sources: list[VideoSource] = Field(default_factory=list)
