@@ -38,6 +38,7 @@ def run_indexing_worker(service: VideoLibraryService, stop: Event) -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     service = get_library_service()
+    service.repository.repair_invalid_topics()
     service.repository.interrupt_jobs()
     stop = Event()
     worker = Thread(target=run_indexing_worker, args=(service, stop), daemon=True)
@@ -125,6 +126,7 @@ class AnswerPayload(BaseModel):
     citations: list[str]
     frames: list[FrameReference] = Field(default_factory=list)
     sources: list[VideoSource] = Field(default_factory=list)
+    cited_text: str | None = None
 
 
 def parse_language(value: str) -> str | None:
@@ -289,6 +291,8 @@ def save_collection(request: CollectionRequest, collection_id: int | None = None
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except IntegrityError as exc:
         raise HTTPException(status_code=422, detail="Некоторые видео отсутствуют в библиотеке.") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @app.get("/api/videos/{video_id}/summary", response_model=SummaryResponse)
@@ -352,7 +356,7 @@ def answer_question(request: AnswerRequest) -> AnswerPayload:
         raise HTTPException(status_code=500, detail=f"Ошибка генерации ответа: {exc}") from exc
     return AnswerPayload(
         answer_text=answer.answer_text, citations=answer.citations, frames=answer.frames,
-        sources=answer.sources,
+        sources=answer.sources, cited_text=answer.cited_text,
     )
 
 

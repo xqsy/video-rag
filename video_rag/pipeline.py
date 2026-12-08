@@ -35,7 +35,7 @@ from video_rag.schemas import Answer, Chunk, FrameReference, FrameResult, KeyFra
 from video_rag.services import VideoLibraryService
 
 
-SOURCE_MARKER = re.compile(r"\[(S\d+)\]", re.IGNORECASE)
+SOURCE_MARKER = re.compile(r"\[\[?(S\d+)\]\]?", re.IGNORECASE)
 VISUAL_UNAVAILABLE = "В доступных материалах недостаточно сведений, чтобы подтвердить визуальную деталь."
 
 
@@ -176,13 +176,20 @@ class VideoRAGPipeline:
                 marker[1].upper() == "СЕРИЯ", marker[2].upper().split(), raw[marker.end():].strip(),
                 messages, sources, ready,
             )
-        cited_labels = dict.fromkeys(label.upper() for label in SOURCE_MARKER.findall(raw))
-        cited_sources = [sources[label] for label in cited_labels if label in sources]
+        cited_labels = list(dict.fromkeys(
+            label.upper() for label in SOURCE_MARKER.findall(raw) if label.upper() in sources
+        ))
+        source_numbers = {label: index for index, label in enumerate(cited_labels, start=1)}
+        cited_text = SOURCE_MARKER.sub(
+            lambda match: f"[[S{number}]]" if (number := source_numbers.get(match[1].upper())) else "",
+            raw,
+        )
         text = re.sub(r" +([,.!?])", r"\1", SOURCE_MARKER.sub("", raw))
         return Answer(
             video_id="", question=question,
             answer_text=normalize_answer_text(text, question, response_language="русском"),
-            sources=cited_sources, frames=images,
+            sources=[sources[label] for label in cited_labels], frames=images,
+            cited_text=normalize_answer_text(cited_text, question, response_language="русском"),
         )
 
     def _scoped_visual_answer(

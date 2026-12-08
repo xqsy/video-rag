@@ -190,6 +190,20 @@ textarea { resize: vertical; }
   margin-bottom: clamp(1.15rem, 2.4vw, 2rem);
 }
 
+.workspace-modes {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: .3rem;
+  padding: .3rem;
+  margin-bottom: 1.15rem;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--paper);
+}
+
+.workspace-modes button { border-color: transparent; }
+.workspace-modes button[aria-pressed="true"] { background: var(--action); color: var(--paper); }
+
 .workspace-grid {
   display: grid;
   grid-template-columns: minmax(0, 1.65fr) minmax(310px, 1fr);
@@ -198,6 +212,31 @@ textarea { resize: vertical; }
   align-items: start;
   gap: 1.2rem clamp(1rem, 2.2vw, 2rem);
 }
+
+.workspace-grid.group-mode {
+  grid-template-areas: "materials chat";
+  grid-template-columns: minmax(240px, .75fr) minmax(0, 1.65fr);
+  grid-template-rows: auto;
+}
+
+.group-mode .chat-panel { min-height: clamp(28rem, calc(100dvh - 22rem), 36rem); }
+.group-mode .message { max-width: min(100%, 70ch); }
+.group-panel {
+  grid-area: materials;
+  display: grid;
+  gap: .65rem;
+  min-width: 0;
+  padding: clamp(1rem, 3vw, 1.6rem);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--paper);
+}
+
+.group-panel > label { margin-top: .5rem; font-weight: 600; }
+.group-panel .choice-list { max-height: 21rem; }
+.group-videos { list-style: none; padding: 0; margin: .15rem 0 0; }
+.group-videos li { display: flex; flex-wrap: wrap; align-items: baseline; gap: .25rem .65rem; padding: .6rem 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.group-videos li span { color: var(--muted); font-size: .88rem; }
 
 .viewer {
   grid-area: viewer;
@@ -314,9 +353,7 @@ textarea { resize: vertical; }
 
 .chat-panel { grid-area: chat; min-height: clamp(33rem, 45vw, 41rem); display: flex; flex-direction: column; }
 .chat-header { padding: clamp(1rem, 2vw, 1.35rem); border-bottom: 1px solid var(--line); }
-.chat-header .section-header { min-height: 44px; margin-bottom: .85rem; }
-.scope-field { display: grid; gap: .25rem; }
-.scope-field label { color: var(--muted); font-size: .875rem; font-weight: 600; }
+.chat-header .section-header { min-height: 44px; }
 
 .chat-body {
   display: flex;
@@ -366,8 +403,6 @@ textarea { resize: vertical; }
 .message.user .message-role { color: #c6dfcc; }
 .message-content { overflow-wrap: anywhere; }
 .message-content:not(.markdown) { white-space: pre-wrap; }
-
-.message-citations:not(:empty) { display: flex; flex-wrap: wrap; gap: .4rem; margin-top: .6rem; }
 
 .timecode {
   min-height: 30px;
@@ -484,6 +519,13 @@ dialog {
 
 dialog::backdrop { background: #0e241cc2; }
 .dialog-inner { padding: clamp(1rem, 4vw, 1.6rem); }
+.moment-dialog { width: min(58rem, 100% - 2rem); }
+.moment-dialog:has(.moment-choices:not(.hidden)) { width: min(34rem, 100% - 2rem); }
+.moment-dialog h2 { overflow-wrap: anywhere; }
+.moment-choices { display: grid; gap: .5rem; margin-top: .75rem; }
+.moment-choices button { justify-content: start; text-align: left; overflow-wrap: anywhere; }
+#moment-player:not(:empty) { margin-top: .75rem; overflow: hidden; border-radius: 8px; }
+#moment-link:has(a:not(.hidden)) { margin-top: .6rem; }
 
 .close-button {
   min-height: 36px;
@@ -538,6 +580,7 @@ input::file-selector-button { font: inherit; color: var(--forest); padding: .35r
   .site-nav { grid-row: 2; grid-column: 1 / -1; }
   .workspace-grid, .library-grid { grid-template-columns: minmax(0, 1fr); }
   .workspace-grid { grid-template-areas: "viewer" "chat" "summary"; grid-template-rows: auto; }
+  .workspace-grid.group-mode { grid-template-areas: "materials" "chat"; grid-template-columns: minmax(0, 1fr); }
   .chat-form { grid-template-columns: minmax(0, 1fr) auto; }
   .chat-panel { min-height: 29rem; }
   .chat-panel:has(#question-input:disabled) { min-height: 0; }

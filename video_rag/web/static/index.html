@@ -28,9 +28,13 @@
           <h1 id="workspace-title" tabindex="-1">Видео и чат</h1>
           <button type="button" class="text-button" data-open-page="library" data-focus-search>Найти момент в библиотеке <span aria-hidden="true">↗</span></button>
         </header>
-        <div class="workspace-grid">
-          <section class="viewer" aria-label="Просмотр видео">
-            <div class="viewer-toolbar">
+        <div class="workspace-modes" role="group" aria-label="Какие видео обсуждаем">
+          <button type="button" class="secondary" data-dialogue-mode="single" aria-pressed="true">Одно видео</button>
+          <button type="button" class="secondary" data-dialogue-mode="group" aria-pressed="false">Несколько видео</button>
+        </div>
+        <div id="workspace-grid" class="workspace-grid">
+          <section id="viewer" class="viewer" aria-label="Просмотр видео">
+            <div id="viewer-toolbar" class="viewer-toolbar">
               <label for="video-select">Видео</label>
               <select id="video-select" disabled><option>Загружаю библиотеку…</option></select>
               <a id="youtube-link" class="hidden" target="_blank" rel="noopener noreferrer">Открыть на YouTube <span aria-hidden="true">↗</span></a>
@@ -45,9 +49,21 @@
                 <button type="button" class="light-button" data-add-video>Добавить видео</button>
                 <button type="button" class="light-button hidden" data-open-page="library">Открыть библиотеку</button>
               </div>
-              <video id="video-player" class="hidden" controls preload="metadata" playsinline aria-label="Видео"></video>
+              <video id="video-player" class="hidden" controls preload="metadata" playsinline aria-label="Воспроизведение видео"></video>
               <div id="youtube-player" class="hidden"></div>
             </div>
+          </section>
+
+          <section id="group-panel" class="group-panel hidden" aria-labelledby="group-title">
+            <h2 id="group-title">Видео в чате</h2>
+            <label for="dialogue-scope">Подборка</label>
+            <select id="dialogue-scope"><option value="selection">Выбрать видео вручную</option></select>
+            <fieldset id="dialogue-videos-field" class="choice-field">
+              <legend>Выберите видео</legend>
+              <div id="dialogue-videos" class="choice-list"></div>
+            </fieldset>
+            <ul id="group-videos" class="group-videos hidden"></ul>
+            <p id="group-empty" class="empty hidden">В этой подборке нет видео.</p>
           </section>
 
           <section class="chat-panel" aria-labelledby="chat-title">
@@ -56,14 +72,6 @@
                 <h2 id="chat-title">Чат по видео</h2>
                 <button id="clear-chat" type="button" class="text-button hidden">Очистить чат</button>
               </div>
-              <div class="scope-field">
-                <label for="dialogue-scope">Где искать ответ</label>
-                <select id="dialogue-scope" disabled><option value="single">Текущее видео</option></select>
-              </div>
-              <fieldset id="dialogue-videos-field" class="choice-field hidden">
-                <legend>Видео для чата</legend>
-                <div id="dialogue-videos" class="choice-list"></div>
-              </fieldset>
             </div>
 
             <div class="chat-body">
@@ -85,7 +93,7 @@
             </form>
           </section>
 
-          <section class="summary-panel" aria-labelledby="summary-title">
+          <section id="summary-panel" class="summary-panel" aria-labelledby="summary-title">
             <div class="section-header">
               <h2 id="summary-title">Конспект</h2>
               <button id="generate-summary" type="button" class="secondary" disabled>Создать конспект</button>
@@ -148,6 +156,19 @@
         </div>
       </section>
     </main>
+
+    <dialog id="moment-dialog" class="moment-dialog" aria-labelledby="moment-title">
+      <div class="dialog-inner">
+        <div class="section-header">
+          <h2 id="moment-title" tabindex="-1" autofocus></h2>
+          <form method="dialog"><button class="close-button" aria-label="Закрыть фрагмент">×</button></form>
+        </div>
+        <div id="moment-choices" class="moment-choices hidden"></div>
+        <div id="moment-player"></div>
+        <p id="moment-error" class="form-feedback error hidden" role="alert"></p>
+        <div id="moment-link"></div>
+      </div>
+    </dialog>
 
     <dialog id="add-dialog" aria-labelledby="add-title">
       <div class="dialog-inner">
@@ -218,7 +239,6 @@
       <article class="message">
         <div class="message-role"></div>
         <div class="message-content"></div>
-        <div class="message-citations"></div>
       </article>
     </template>
 

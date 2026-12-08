@@ -12,7 +12,7 @@ from loguru import logger
 
 from video_rag.config import settings
 from video_rag.generation.llm import OpenRouterLLM
-from video_rag.generation.topics import classify_topic
+from video_rag.generation.topics import classify_topic, normalize_topic_title
 from video_rag.ingest.asr import ASRProfile, TranscriptionResult, WhisperTranscriber
 from video_rag.ingest.audio import extract_audio
 from video_rag.ingest.chunker import chunk_transcription
@@ -257,7 +257,10 @@ class VideoLibraryService:
                 raise LookupError("Видео не найдено.")
             if video.status != "indexed":
                 raise ValueError("Видео ещё не проиндексировано.")
-            collections = [item for item in self.repository.list_collections() if item.thematic]
+            collections = [
+                item for item in self.repository.list_collections()
+                if item.thematic and normalize_topic_title(item.title)
+            ]
             for item in collections:
                 if video_id in item.video_ids:
                     return item

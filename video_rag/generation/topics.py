@@ -1,8 +1,29 @@
+from __future__ import annotations
+
 from collections.abc import Sequence
 from math import ceil
+import re
+from typing import TYPE_CHECKING
 
-from video_rag.generation.llm import OpenRouterLLM
-from video_rag.ingest.asr import TranscriptionResult
+if TYPE_CHECKING:
+    from video_rag.generation.llm import OpenRouterLLM
+    from video_rag.ingest.asr import TranscriptionResult
+
+
+def normalize_topic_title(value: str) -> str:
+    title = value.strip(' \t#-*_`"\'«».!?:;–—()[]{}')
+    if not any(char.isalpha() for char in title) or title.casefold() in {
+        "none", "null", "nil", "n/a", "na", "undefined", "unknown", "нет", "нет темы",
+        "без темы", "тема не определена", "не определено", "не определена", "неизвестно",
+    }:
+        return ""
+    return title
+
+
+def topic_from_video_title(title: str) -> str:
+    title = re.sub(r"\.(?:mp4|mkv|mov|webm|wav|mp3|m4a)$", "", title, flags=re.IGNORECASE)
+    title = re.sub(r"\s*\(\d{3,4}p\)$", "", title, flags=re.IGNORECASE)
+    return normalize_topic_title(title[:160]) or "Разные темы"
 
 
 def classify_topic(
@@ -20,6 +41,7 @@ def classify_topic(
             "content": (
                 "Определи устойчивую основную тему видеозаписи для её группировки в библиотеке. "
                 "Если подходит существующая тема, выбери её. Иначе кратко назови новую. "
+                "Если реплик мало, опирайся на название. Не возвращай пустое значение или None. "
                 "Верни только одно название на русском, без пояснений, нумерации или Markdown."
             ),
         },
@@ -33,8 +55,6 @@ def classify_topic(
         },
     ]
     response = llm.generate(prompt, temperature=0.1, max_tokens=60)
-    lines = response.strip().splitlines()
-    topic = lines[0].strip(' #-*`"«».') if lines else ""
-    if not topic or len(topic) > 160:
-        raise ValueError("Модель не предложила подходящее название темы.")
-    return topic
+    lines = (response or "").strip().splitlines()
+    topic = normalize_topic_title(lines[0]) if lines else ""
+    return topic if topic and len(topic) <= 160 else topic_from_video_title(title)

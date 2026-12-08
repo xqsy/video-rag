@@ -82,3 +82,4 @@ class Answer(BaseModel):
     citations: list[str] = Field(default_factory=list)
     frames: list[FrameReference] = Field(default_factory=list)
     sources: list[VideoSource] = Field(default_factory=list)
+    cited_text: str | None = None

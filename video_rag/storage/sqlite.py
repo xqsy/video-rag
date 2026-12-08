@@ -6,6 +6,7 @@ from pathlib import Path
 import sqlite3
 
 from video_rag.config import settings
+from video_rag.generation.topics import normalize_topic_title, topic_from_video_title
 from video_rag.schemas import KeyFrame, VideoCollection, VideoMeta
 from video_rag.utils import ensure_parent_dir
 
@@ -128,6 +129,8 @@ class VideoLibraryRepository:
             if row is None:
                 raise LookupError("Подборка не найдена.")
             thematic = bool(row["thematic"])
+            if thematic and not normalize_topic_title(title):
+                raise ValueError("Укажите название темы.")
             connection.execute("DELETE FROM collection_videos WHERE collection_id = ?", (collection_id,))
         connection.executemany(
             "INSERT INTO collection_videos (collection_id, video_id, position) VALUES (?, ?, ?)",
@@ -139,34 +142,70 @@ class VideoLibraryRepository:
         )
 
     def assign_topic(self, video_id: str, title: str) -> VideoCollection:
+        title = normalize_topic_title(title)
+        if not title:
+            raise ValueError("Укажите название темы.")
+        with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            return self._assign_topic(connection, video_id, title)
+
+    def repair_invalid_topics(self) -> None:
         with self._connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
             rows = connection.execute(
                 """
-                SELECT c.collection_id, c.title, m.video_id, m.position
+                SELECT c.collection_id, c.title, v.video_id, v.title AS video_title
                 FROM collections c LEFT JOIN collection_videos m USING (collection_id)
-                WHERE c.thematic = 1 ORDER BY c.collection_id, m.position
-                """,
+                LEFT JOIN videos v USING (video_id) WHERE c.thematic = 1
+                """
             ).fetchall()
-            target = next((row for row in rows if row["video_id"] == video_id), None)
-            if target is None:
-                target = next((row for row in rows if row["title"].casefold() == title.casefold()), None)
-            if target is None:
-                collection_id = connection.execute(
-                    "INSERT INTO collections (title, thematic) VALUES (?, 1)", (title,),
-                ).lastrowid
-            else:
-                collection_id, title = target["collection_id"], target["title"]
-            members = [row for row in rows if row["collection_id"] == collection_id and row["video_id"]]
-            video_ids = [row["video_id"] for row in members]
-            if video_id not in video_ids:
-                position = members[-1]["position"] + 1 if members else 0
-                connection.execute(
-                    "INSERT INTO collection_videos (collection_id, video_id, position) VALUES (?, ?, ?)",
-                    (collection_id, video_id, position),
-                )
-                video_ids.append(video_id)
-            return VideoCollection(collection_id=collection_id, title=title, video_ids=video_ids, thematic=True)
+            invalid = [row for row in rows if not normalize_topic_title(row["title"])]
+            for row in invalid:
+                if row["video_id"]:
+                    self._assign_topic(connection, row["video_id"], topic_from_video_title(row["video_title"]))
+            connection.executemany(
+                "DELETE FROM collections WHERE collection_id = ?",
+                [(collection_id,) for collection_id in {row["collection_id"] for row in invalid}],
+            )
+
+    def _assign_topic(
+        self, connection: sqlite3.Connection, video_id: str, title: str,
+    ) -> VideoCollection:
+        rows = connection.execute(
+            """
+            SELECT c.collection_id, c.title, m.video_id, m.position
+            FROM collections c LEFT JOIN collection_videos m USING (collection_id)
+            WHERE c.thematic = 1 ORDER BY c.collection_id, m.position
+            """
+        ).fetchall()
+        valid = [row for row in rows if normalize_topic_title(row["title"])]
+        target = next((row for row in valid if row["video_id"] == video_id), None)
+        if target is None:
+            target = next(
+                (row for row in valid if normalize_topic_title(row["title"]).casefold() == title.casefold()),
+                None,
+            )
+        if target is None:
+            collection_id = connection.execute(
+                "INSERT INTO collections (title, thematic) VALUES (?, 1)", (title,),
+            ).lastrowid
+        else:
+            collection_id, title = target["collection_id"], target["title"]
+        members = [row for row in valid if row["collection_id"] == collection_id and row["video_id"]]
+        video_ids = [row["video_id"] for row in members]
+        if video_id not in video_ids:
+            position = members[-1]["position"] + 1 if members else 0
+            connection.execute(
+                "INSERT INTO collection_videos (collection_id, video_id, position) VALUES (?, ?, ?)",
+                (collection_id, video_id, position),
+            )
+            video_ids.append(video_id)
+        invalid_ids = {row["collection_id"] for row in rows if not normalize_topic_title(row["title"])}
+        connection.executemany(
+            "DELETE FROM collection_videos WHERE collection_id = ? AND video_id = ?",
+            [(invalid_id, video_id) for invalid_id in invalid_ids],
+        )
+        return VideoCollection(collection_id=collection_id, title=title, video_ids=video_ids, thematic=True)
 
     def save_summary(self, video_id: str, content: str) -> None:
         with self._connect() as connection:

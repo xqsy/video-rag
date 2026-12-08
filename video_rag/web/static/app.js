@@ -3,6 +3,7 @@ const state = {
   collections: [],
   selectedVideoId: localStorage.getItem("selectedVideoId") || "",
   dialogueScope: localStorage.getItem("dialogueScope") || "single",
+  lastGroupScope: localStorage.getItem("lastGroupScope") || "selection",
   dialogueVideoIds: loadJson("dialogueVideoIds", []),
   activeTab: localStorage.getItem("activeTab") === "library" ? "library" : "chat",
   chatByVideo: loadJson("chatByVideo", {}),
@@ -11,6 +12,8 @@ const state = {
   notificationTimer: null,
   youtubeApi: null,
   youtubeSession: null,
+  previewVideoId: null,
+  seekRequest: 0,
   answerKey: null,
   chatError: null,
   summariesInProgress: new Set(),
@@ -23,6 +26,9 @@ const elements = Object.fromEntries([
   "notification", "notification-text", "dismiss-notification", "tab-chat", "tab-library",
   "workspace-title", "library-title", "video-select", "video-player", "video-frame", "video-empty",
   "video-empty-title", "video-empty-text", "youtube-player", "youtube-link", "dialogue-scope",
+  "workspace-grid", "viewer", "viewer-toolbar", "group-panel", "group-videos", "group-empty",
+  "moment-dialog", "moment-title", "moment-player", "moment-link", "moment-choices", "moment-error",
+  "summary-panel", "chat-title",
   "dialogue-videos", "dialogue-videos-field", "generate-summary", "summary-content", "summary-feedback",
   "chat-empty", "chat-empty-title", "chat-empty-text", "question-suggestions", "chat-activity",
   "chat-error", "chat-messages", "chat-form", "question-input", "clear-chat", "add-dialog",
@@ -35,6 +41,7 @@ const elements = Object.fromEntries([
 ].map((id) => [id.replace(/-([a-z])/g, (_, letter) => letter.toUpperCase()), document.getElementById(id)]));
 
 const tabs = document.querySelectorAll("[data-tab]");
+const modeButtons = document.querySelectorAll("[data-dialogue-mode]");
 const sourceButtons = document.querySelectorAll("[data-source]");
 const chatSubmit = elements.chatForm.querySelector("button");
 const searchSubmit = elements.librarySearchForm.querySelector("button");
@@ -113,7 +120,8 @@ function getDialogue() {
   const ready = getIndexedVideos().map((video) => video.video_id);
   if (state.dialogueScope === "selection") {
     const ids = state.dialogueVideoIds.filter((id) => ready.includes(id));
-    return { key: `selection:${ids.slice().sort().join(",")}`, ids, payload: { video_ids: ids } };
+    const key = `selection:${state.dialogueVideoIds.slice().sort().join(",")}`;
+    return { key, ids, payload: { video_ids: ids } };
   }
   if (state.dialogueScope !== "single") {
     const collection = state.collections.find((item) => String(item.collection_id) === state.dialogueScope);
@@ -131,32 +139,70 @@ function getDialogue() {
 
 function renderDialogueControls() {
   elements.dialogueScope.replaceChildren(
-    new Option("Текущее видео", "single"),
-    new Option("Несколько видео", "selection"),
+    new Option("Выбрать видео вручную", "selection"),
     ...state.collections.map((item) => new Option(item.title, item.collection_id)),
   );
-  elements.dialogueScope.value = state.dialogueScope;
-  if (!elements.dialogueScope.value) {
-    state.dialogueScope = "single";
-    elements.dialogueScope.value = "single";
-    localStorage.setItem("dialogueScope", state.dialogueScope);
+  if (state.dialogueScope !== "single") {
+    elements.dialogueScope.value = state.dialogueScope;
+    if (!elements.dialogueScope.value) {
+      restoreRemovedCollection();
+      elements.dialogueScope.value = "selection";
+    }
   }
-  elements.dialogueScope.disabled = !state.videos.length;
-  elements.dialogueVideosField.classList.toggle("hidden", state.dialogueScope !== "selection");
-  renderVideoChoices(elements.dialogueVideos, getIndexedVideos(), state.dialogueVideoIds);
+  const manual = state.dialogueScope === "selection";
+  const collection = state.collections.find((item) => String(item.collection_id) === state.dialogueScope);
+  const members = (collection?.video_ids || [])
+    .map((id) => state.videos.find((video) => video.video_id === id)).filter(Boolean);
+  elements.dialogueVideosField.classList.toggle("hidden", !manual);
+  if (manual) {
+    const choices = state.videos.filter((video) => video.status === "indexed" || state.dialogueVideoIds.includes(video.video_id));
+    renderVideoChoices(elements.dialogueVideos, choices, state.dialogueVideoIds);
+  }
+  elements.groupVideos.classList.toggle("hidden", !members.length);
+  elements.groupEmpty.classList.toggle("hidden", !collection || members.length > 0);
+  elements.groupVideos.replaceChildren(...members.map((video) => {
+    const entry = document.createElement("li");
+    entry.textContent = video.title;
+    if (video.status !== "indexed") {
+      const status = document.createElement("span");
+      status.textContent = video.status === "failed" ? "Не удалось подготовить" : "Готовится";
+      entry.append(status);
+    }
+    return entry;
+  }));
+}
+
+function restoreRemovedCollection() {
+  const prefix = `collection:${state.dialogueScope}:`;
+  const entry = Object.keys(state.chatByVideo).reverse()
+    .find((key) => key.startsWith(prefix) && state.chatByVideo[key].length);
+  state.dialogueScope = "selection";
+  state.lastGroupScope = "selection";
+  localStorage.setItem("dialogueScope", "selection");
+  localStorage.setItem("lastGroupScope", "selection");
+  if (!entry) return;
+  const existing = new Set(state.videos.map((video) => video.video_id));
+  state.dialogueVideoIds = entry.slice(prefix.length).split(",").filter((id) => existing.has(id));
+  saveJson("dialogueVideoIds", state.dialogueVideoIds);
+  const { key } = getDialogue();
+  if (!state.chatByVideo[key]?.length) {
+    state.chatByVideo[key] = state.chatByVideo[entry];
+    persistChat();
+  }
 }
 
 function setDialogueScope(scope, updateChoices = true) {
+  const wasSingle = state.dialogueScope === "single";
   state.dialogueScope = scope;
   state.chatError = null;
   localStorage.setItem("dialogueScope", scope);
-  if (updateChoices) renderDialogueControls();
-  const { ids } = getDialogue();
-  if (ids.length && !ids.includes(state.selectedVideoId)) {
-    selectVideo(ids[0]);
-  } else {
-    renderChat();
+  if (scope !== "single") {
+    state.lastGroupScope = scope;
+    localStorage.setItem("lastGroupScope", scope);
   }
+  if (updateChoices) renderDialogueControls();
+  renderChat();
+  if (wasSingle !== (scope === "single")) renderSummary();
 }
 
 function getChatItems(key) {
@@ -289,22 +335,44 @@ function renderMarkdown(target, markdown) {
   target.innerHTML = markdownToHtml(markdown);
 }
 
-function linkTimecodes(target, videoId) {
-  const linked = new Set();
+function linkTimecodes(target, { videoId, sources = [], bare = false } = {}) {
+  let linked = 0;
+  const sourceIds = new Set(sources.map((source) => source.video_id));
   const walker = document.createTreeWalker(target, NodeFilter.SHOW_TEXT, {
     acceptNode: (node) => node.parentElement.closest("a, code, button")
       ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT,
   });
   const nodes = [];
   while (walker.nextNode()) nodes.push(walker.currentNode);
-  const pattern = /\[((?:\d{2,}:)?\d{2}:\d{2})(?:\s*[-–—]\s*(?:\d{2,}:)?\d{2}:\d{2})?\]/g;
+  const time = String.raw`(?:\d{2,}:)?\d{2}:\d{2}`;
+  const bracketed = String.raw`\[(?<range>(?<start>${time})(?:\s*[-–—]\s*${time})?)\]`;
+  const pattern = new RegExp(
+    String.raw`(?:(?<adjacent>(?<![\d:])${time})\s+)?\[\[S(?<source>\d+)\]\]|${bracketed}`
+    + (bare ? String.raw`|(?<![\d:])(?<plain>${time})(?![\d:])` : ""), "g",
+  );
   nodes.forEach((node) => {
     const fragment = document.createDocumentFragment();
     let start = 0;
     for (const match of node.textContent.matchAll(pattern)) {
+      const { source: number, adjacent, range, start: bracketStart, plain } = match.groups;
+      const source = sources[Number(number) - 1];
+      const timestamp = source ? formatDuration(source.seconds) : (bracketStart || plain);
+      if (!timestamp) continue;
+      const seconds = secondsForTimecode(timestamp);
+      const matching = new Set(sources
+        .filter((entry) => Math.floor(entry.seconds) === seconds)
+        .map((entry) => entry.video_id));
+      const candidates = matching.size ? matching : sourceIds;
+      const available = [...candidates].filter((id) => {
+        const video = state.videos.find((item) => item.video_id === id);
+        return video && (video.duration_seconds == null || seconds <= video.duration_seconds);
+      });
+      const id = source?.video_id || videoId || (available.length === 1 ? available[0] : null);
+      if (!id && available.length < 2) continue;
       fragment.append(node.textContent.slice(start, match.index));
-      linked.add(match[1]);
-      fragment.append(timecodeButton(match[1], videoId, match[0].slice(1, -1)));
+      if (adjacent && secondsForTimecode(adjacent) !== seconds) fragment.append(`${adjacent} `);
+      fragment.append(timecodeButton(timestamp, id, range || timestamp, available));
+      linked++;
       start = match.index + match[0].length;
     }
     if (start) {
@@ -336,7 +404,7 @@ function renderSummaryContent(data, videoId) {
   const target = elements.summaryContent;
   target.className = "summary-content";
   renderMarkdown(target, data.summary || "Конспект пуст.");
-  linkTimecodes(target, videoId);
+  linkTimecodes(target, { videoId });
   const moments = Array.from(target.querySelectorAll(".timecode"));
   for (const frame of data.frames || []) {
     const figure = document.createElement("figure");
@@ -455,12 +523,12 @@ function renderVideoPlayer(video) {
           if (session.pendingSeconds !== null) seekYouTube(session, session.pendingSeconds);
         },
         onError: () => {
-          if (state.youtubeSession === session) notify("Видео не воспроизводится здесь. Откройте его на YouTube.", true);
+          if (state.youtubeSession === session) playbackError("Видео не воспроизводится здесь. Откройте его на YouTube.");
         },
       },
     });
   }).catch(() => {
-    if (state.youtubeSession === session) notify("Не удалось загрузить плеер. Откройте видео на YouTube.", true);
+    if (state.youtubeSession === session) playbackError("Не удалось загрузить плеер. Откройте видео на YouTube.");
   });
 }
 
@@ -474,13 +542,24 @@ function seekYouTube(session, seconds) {
 }
 
 function renderChat() {
-  const video = getSelectedVideo();
+  const single = state.dialogueScope === "single";
+  const video = single ? getSelectedVideo() : null;
   const dialogue = getDialogue();
   const chatItems = getChatItems(dialogue.key);
   const answering = state.answerKey === dialogue.key;
   const hasMessages = chatItems.length > 0;
-  renderVideoPlayer(video);
-  renderVideoEmpty(video);
+  elements.workspaceGrid.classList.toggle("group-mode", !single);
+  elements.viewer.classList.toggle("hidden", !single);
+  elements.summaryPanel.classList.toggle("hidden", !single);
+  elements.groupPanel.classList.toggle("hidden", single);
+  modeButtons.forEach((button) => {
+    button.setAttribute("aria-pressed", String((button.dataset.dialogueMode === "single") === single));
+  });
+  elements.chatTitle.textContent = single ? "Чат по видео" : (
+    state.dialogueScope === "selection" ? "Чат по нескольким видео" : "Чат по подборке"
+  );
+  if (!state.previewVideoId) renderVideoPlayer(video);
+  if (single) renderVideoEmpty(video);
   elements.chatEmpty.classList.toggle("hidden", hasMessages);
   elements.chatMessages.classList.toggle("hidden", !hasMessages);
   elements.clearChat.classList.toggle("hidden", !hasMessages);
@@ -502,18 +581,20 @@ function renderChat() {
     const root = fragment.querySelector(".message");
     const role = fragment.querySelector(".message-role");
     const content = fragment.querySelector(".message-content");
-    const citations = fragment.querySelector(".message-citations");
     root.classList.add(item.role);
     role.textContent = item.role === "user" ? "Вы" : "Ответ";
     if (item.role === "assistant") {
-      renderMarkdown(content, item.content);
-      if (state.dialogueScope === "single") {
-        const inlineCitations = linkTimecodes(content, video?.video_id);
-        for (const citation of item.citations || []) {
-          if (!inlineCitations.has(citation)) citations.append(timecodeButton(citation, video?.video_id));
-        }
+      renderMarkdown(content, item.citedText || item.content);
+      const sources = item.sources || [];
+      const linked = linkTimecodes(content, { videoId: video?.video_id, sources, bare: true });
+      if (!linked && !item.citedText && (sources.length || item.citations?.length)) {
+        const moments = document.createElement("p");
+        moments.append("Моменты в видео ");
+        const buttons = sources.length ? sources.map(sourceButton)
+          : item.citations.map((citation) => timecodeButton(citation, video?.video_id));
+        buttons.forEach((button) => moments.append(button, " "));
+        content.append(moments);
       }
-      for (const source of item.sources || []) citations.append(sourceButton(source));
       for (const frame of item.frames || []) {
         const figure = document.createElement("figure");
         figure.className = "key-frame";
@@ -550,11 +631,13 @@ function renderVideoEmpty(video) {
 
 function renderChatEmpty(video, dialogue) {
   const canAsk = dialogue.ids.length > 0;
-  elements.chatEmptyTitle.textContent = canAsk ? "О чём хотите узнать?" : "Задайте вопрос о видео";
+  elements.chatEmptyTitle.textContent = canAsk ? "О чём хотите узнать?" : (
+    state.dialogueScope === "single" ? "Задайте вопрос о видео" : "Выберите видео для чата"
+  );
   if (canAsk) {
     elements.chatEmptyText.textContent = "Начните со своего вопроса или выберите один из примеров.";
   } else if (state.dialogueScope === "selection") {
-    elements.chatEmptyText.textContent = "Отметьте готовые видео в списке выше.";
+    elements.chatEmptyText.textContent = "Отметьте нужные видео или откройте подборку.";
   } else if (state.dialogueScope !== "single") {
     elements.chatEmptyText.textContent = "В этой подборке пока нет готовых видео.";
   } else if (video?.status === "failed") {
@@ -589,8 +672,9 @@ function showSummaryText(text) {
 }
 
 async function renderSummary(feedback = "") {
-  const video = getSelectedVideo();
   const request = ++state.summaryRequest;
+  if (state.dialogueScope !== "single") return;
+  const video = getSelectedVideo();
   const ready = video?.status === "indexed";
   const generating = state.summariesInProgress.has(video?.video_id);
   elements.generateSummary.disabled = !ready || generating;
@@ -683,10 +767,8 @@ function renderLibrary() {
 
     open.classList.toggle("hidden", !ready && !video.youtube_id);
     open.addEventListener("click", () => {
-      state.dialogueScope = "single";
-      localStorage.setItem("dialogueScope", "single");
-      renderDialogueControls();
       selectVideo(video.video_id);
+      setDialogueScope("single");
       selectTab("chat", true);
     });
     retry.classList.toggle("hidden", !failed);
@@ -880,12 +962,29 @@ async function jumpToCitation(citation, videoId = state.selectedVideoId) {
     notify("Этого видео больше нет в библиотеке.", true);
     return;
   }
-  if (state.activeTab !== "chat") selectTab("chat");
-  if (state.selectedVideoId !== videoId) selectVideo(videoId);
-  elements.videoFrame.focus();
+  const preview = state.activeTab === "chat" && state.dialogueScope !== "single";
+  if (preview) {
+    state.previewVideoId = videoId;
+    elements.momentChoices.classList.add("hidden");
+    elements.videoEmpty.classList.add("hidden");
+    showText(elements.momentError, "");
+    elements.momentTitle.textContent = video.title;
+    elements.momentPlayer.append(elements.videoFrame);
+    elements.momentLink.append(elements.youtubeLink);
+    renderVideoPlayer(video);
+    if (!elements.momentDialog.open) elements.momentDialog.showModal();
+  } else {
+    if (state.selectedVideoId !== videoId) selectVideo(videoId);
+    if (state.dialogueScope !== "single") setDialogueScope("single");
+    if (state.activeTab !== "chat") selectTab("chat");
+    elements.videoFrame.focus();
+  }
+  const request = ++state.seekRequest;
   try {
     const data = await apiJson(`/api/videos/${encodeURIComponent(video.video_id)}/jump/${encodeURIComponent(citation)}`);
-    if (state.selectedVideoId !== videoId) return;
+    if (request !== state.seekRequest || (preview
+      ? !elements.momentDialog.open || state.previewVideoId !== videoId
+      : state.dialogueScope !== "single" || state.selectedVideoId !== videoId)) return;
     if (video.youtube_id) {
       const session = state.youtubeSession;
       if (session?.id === video.youtube_id) seekYouTube(session, Number(data.seconds));
@@ -894,17 +993,55 @@ async function jumpToCitation(citation, videoId = state.selectedVideoId) {
       elements.videoPlayer.play().catch(() => {});
     }
   } catch {
-    notify("Не удалось открыть этот момент видео.", true);
+    if (request === state.seekRequest) playbackError("Не удалось открыть этот момент видео.");
   }
 }
 
-function timecodeButton(timecode, videoId, label = timecode) {
+function playbackError(message) {
+  if (state.previewVideoId && elements.momentDialog.open) showText(elements.momentError, message);
+  else notify(message, true);
+}
+
+function closeMoment() {
+  state.seekRequest++;
+  state.previewVideoId = null;
+  elements.momentChoices.classList.add("hidden");
+  showText(elements.momentError, "");
+  renderVideoPlayer(null);
+  elements.viewer.append(elements.videoFrame);
+  elements.viewerToolbar.append(elements.youtubeLink);
+}
+
+function chooseMomentVideo(timecode, ids) {
+  elements.momentTitle.textContent = `Где смотреть ${timecode}?`;
+  elements.momentChoices.replaceChildren(...ids.map((id) => {
+    const video = state.videos.find((item) => item.video_id === id);
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "secondary";
+    button.textContent = video?.title || "Видео";
+    button.addEventListener("click", () => jumpToCitation(timecode, id));
+    return button;
+  }));
+  elements.momentChoices.classList.remove("hidden");
+  elements.momentDialog.showModal();
+}
+
+function timecodeButton(timecode, videoId, label = timecode, candidates = []) {
   const button = document.createElement("button");
   button.type = "button";
   button.className = "timecode";
   button.textContent = label;
-  button.setAttribute("aria-label", `Смотреть с ${label}`);
-  button.addEventListener("click", () => jumpToCitation(timecode, videoId));
+  const video = state.videos.find((item) => item.video_id === videoId);
+  if (video && state.dialogueScope !== "single") button.title = video.title;
+  if (videoId || !candidates.length) {
+    button.setAttribute("aria-label", button.title
+      ? `Смотреть «${video.title}» с ${label}` : `Смотреть с ${label}`);
+    button.addEventListener("click", () => jumpToCitation(timecode, videoId));
+  } else {
+    button.setAttribute("aria-label", `Выбрать видео для ${label}`);
+    button.addEventListener("click", () => chooseMomentVideo(timecode, candidates));
+  }
   return button;
 }
 
@@ -1066,6 +1203,7 @@ async function submitQuestion(event) {
     });
     chatItems.push({
       role: "assistant", content: answer.answer_text,
+      citedText: answer.cited_text || null,
       citations: answer.citations || [], frames: answer.frames || [], sources: answer.sources || [],
     });
     persistChat();
@@ -1218,6 +1356,21 @@ function clearChat() {
 
 async function init() {
   tabs.forEach((button) => button.addEventListener("click", () => selectTab(button.dataset.tab, true)));
+  modeButtons.forEach((button) => button.addEventListener("click", () => {
+    if (button.dataset.dialogueMode === "single") {
+      setDialogueScope("single");
+      return;
+    }
+    let scope = state.lastGroupScope;
+    if (!localStorage.getItem("lastGroupScope") && !state.dialogueVideoIds.length) {
+      const current = new Set(state.collections.map((item) => String(item.collection_id)));
+      const archived = Object.keys(state.chatByVideo).reverse()
+        .find((key) => key.startsWith("collection:") && !current.has(key.split(":")[1]) && state.chatByVideo[key].length);
+      if (archived) scope = archived.split(":")[1];
+    }
+    setDialogueScope(scope);
+  }));
+  elements.momentDialog.addEventListener("close", closeMoment);
   document.querySelectorAll("[data-open-page]").forEach((button) => {
     button.addEventListener("click", () => {
       selectTab(button.dataset.openPage, true);
@@ -1227,7 +1380,9 @@ async function init() {
   document.querySelectorAll("[data-add-video]").forEach((button) => button.addEventListener("click", openAddDialog));
   sourceButtons.forEach((button) => button.addEventListener("click", () => selectAddSource(button.dataset.source)));
   elements.videoSelect.addEventListener("change", () => selectVideo(elements.videoSelect.value));
-  elements.videoPlayer.addEventListener("error", () => notify("Не удалось воспроизвести файл.", true));
+  elements.videoPlayer.addEventListener("error", () => {
+    if (elements.videoPlayer.hasAttribute("src")) playbackError("Не удалось воспроизвести файл.");
+  });
   elements.dismissNotification.addEventListener("click", dismissNotification);
   elements.chatForm.addEventListener("submit", submitQuestion);
   elements.uploadForm.addEventListener("submit", submitUpload);

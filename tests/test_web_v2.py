@@ -527,7 +527,7 @@ def test_compare_each_selected_video_and_validate_source_labels(library, wav_pay
                     "У моста есть сведения о маршруте [S1]. "
                     "Для тоннеля ограничение высоты не указано."
                 )
-            return "В первом ролике путь через мост [S1], во втором через тоннель [S2]. [S999]"
+            return "Во втором ролике путь через тоннель [S2], в первом через мост [S1]. [S999]"
 
     pipeline = VideoRAGPipeline(llm=ComparisonLLM(), library=service)
     monkeypatch.setattr(web, "get_pipeline", lambda: pipeline)
@@ -540,9 +540,11 @@ def test_compare_each_selected_video_and_validate_source_labels(library, wav_pay
         },
     )
     assert response.status_code == 200
-    assert "S999" not in response.json()["answer_text"]
-    assert [item["video_id"] for item in response.json()["sources"]] == ids
-    assert [item["seconds"] for item in response.json()["sources"]] == [1, 1]
+    answer = response.json()
+    assert answer["answer_text"] == "Во втором ролике путь через тоннель, в первом через мост."
+    assert answer["cited_text"] == "Во втором ролике путь через тоннель [[S1]], в первом через мост [[S2]]."
+    assert [item["video_id"] for item in answer["sources"]] == [second, first]
+    assert [item["seconds"] for item in answer["sources"]] == [1, 1]
     collection = client.post(
         "/api/collections", json={"title": "Сравнение", "video_ids": ids}
     ).json()
@@ -555,6 +557,7 @@ def test_compare_each_selected_video_and_validate_source_labels(library, wav_pay
     ).json()
     assert "ограничение высоты не указано" in limited["answer_text"]
     assert [item["video_id"] for item in limited["sources"]] == [first]
+    assert "маршруте [[S1]]" in limited["cited_text"]
     assert third not in {item["video_id"] for item in limited["sources"]}
 
 
@@ -587,3 +590,19 @@ def test_thematic_group_uses_summary_and_can_assign_automatically(
     [updated] = client.get("/api/collections").json()
     assert updated["collection_id"] == group["collection_id"]
     assert updated["title"] == "Маршруты" and updated["video_ids"] == [first, second]
+
+
+def test_thematic_group_uses_video_title_if_model_returns_none(library, wav_payload, monkeypatch):
+    client, service = library
+    monkeypatch.setattr(service.topic_model, "generate", lambda *args, **kwargs: "**None**")
+    [item] = client.post(
+        "/api/videos/batch", files=[("files", ("Городские прогулки (480p).wav", wav_payload))]
+    ).json()
+    assert service.process_next_job()
+    topic = client.post(f"/api/videos/{item['video_id']}/topic").json()
+    assert topic["title"] == "Городские прогулки"
+    rejected = client.put(
+        f"/api/collections/{topic['collection_id']}", json={"title": "NULL", "video_ids": []}
+    )
+    assert rejected.status_code == 422
+    assert client.get("/api/collections").json() == [topic]
