@@ -220,20 +220,14 @@
             Ссылка на видео YouTube
             <input id="youtube-url" type="url" required maxlength="2048" placeholder="https://youtu.be/…" />
           </label>
-          <label class="inline-choice">
-            <input id="youtube-audio" type="checkbox" />
-            <span>Если субтитров нет, разрешаю использовать звуковую дорожку для распознавания речи.</span>
-          </label>
+          <p class="empty">Если субтитры недоступны, приложение распознает речь по звуковой дорожке.</p>
           <button type="submit">Добавить по ссылке</button>
         </form>
         <p id="add-feedback" class="form-feedback hidden" role="status"></p>
       </div>
     </dialog>
 
-    <div id="notification" class="notification hidden" role="status">
-      <span id="notification-text"></span>
-      <button id="dismiss-notification" type="button" class="close-button" aria-label="Закрыть уведомление">×</button>
-    </div>
+    <div id="notifications" class="notifications" role="log" aria-label="Уведомления"></div>
 
     <template id="chat-message-template">
       <article class="message">
@@ -245,7 +239,10 @@
     <template id="library-card-template">
       <article class="library-card">
         <div class="library-head">
-          <div class="library-icon" aria-hidden="true"><span class="play-icon"></span></div>
+          <div class="library-preview" aria-hidden="true">
+            <span class="play-icon"></span>
+            <img class="hidden" alt="" loading="lazy" decoding="async" />
+          </div>
           <div class="library-info">
             <h3 class="library-title"></h3>
             <div class="library-meta"></div>

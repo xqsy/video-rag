@@ -24,7 +24,7 @@ VISUAL_CUE = re.compile(
 )
 
 
-def extract_frame(source: Path, seconds: float, target: Path) -> bool:
+def extract_frame(source: Path, seconds: float, target: Path, *, max_width: int = 1024) -> bool:
     target.parent.mkdir(parents=True, exist_ok=True)
     command = [
         "ffmpeg",
@@ -41,7 +41,7 @@ def extract_frame(source: Path, seconds: float, target: Path) -> bool:
         "-frames:v",
         "1",
         "-vf",
-        "scale=min(1024\\,iw):-2",
+        f"scale=min({max_width}\\,iw):-2",
         "-threads",
         "1",
         "-q:v",

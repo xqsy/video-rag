@@ -7,7 +7,7 @@ import sqlite3
 
 from video_rag.config import settings
 from video_rag.generation.topics import normalize_topic_title, topic_from_video_title
-from video_rag.schemas import KeyFrame, VideoCollection, VideoMeta
+from video_rag.schemas import KeyFrame, SummaryStatus, VideoCollection, VideoMeta
 from video_rag.utils import ensure_parent_dir
 
 
@@ -45,7 +45,8 @@ class VideoLibraryRepository:
         with self._connect() as connection:
             row = connection.execute(
                 """
-                UPDATE videos SET status = 'processing', updated_at = CURRENT_TIMESTAMP
+                UPDATE videos SET status = 'processing', updated_at = CURRENT_TIMESTAMP,
+                    processing_revision = processing_revision + 1, summary_status = 'idle'
                 WHERE video_id = (SELECT video_id FROM videos WHERE status = 'new' ORDER BY rowid LIMIT 1)
                 RETURNING *
                 """
@@ -59,14 +60,18 @@ class VideoLibraryRepository:
                 ("Обработка прервана. Запустите её повторно.",),
             )
 
-    def queue_retry(self, video_id: str, profile: str) -> VideoMeta | None:
+    def queue_retry(
+        self, video_id: str, profile: str, allow_audio_download: bool | None = None,
+    ) -> VideoMeta | None:
         with self._connect() as connection:
             row = connection.execute(
                 """
-                UPDATE videos SET status = 'new', profile = ?, error = NULL
+                UPDATE videos SET status = 'new', profile = ?, error = NULL,
+                    allow_audio_download = CASE WHEN youtube_id IS NOT NULL
+                        THEN coalesce(?, allow_audio_download) ELSE allow_audio_download END
                 WHERE video_id = ? AND status NOT IN ('new', 'processing') RETURNING *
                 """,
-                (profile, video_id),
+                (profile, allow_audio_download, video_id),
             ).fetchone()
         return self._row_to_video(row) if row else None
 
@@ -141,13 +146,15 @@ class VideoLibraryRepository:
             thematic=thematic,
         )
 
-    def assign_topic(self, video_id: str, title: str) -> VideoCollection:
+    def assign_topic(
+        self, video_id: str, title: str, replace: Sequence[int] = (),
+    ) -> VideoCollection:
         title = normalize_topic_title(title)
         if not title:
             raise ValueError("Укажите название темы.")
         with self._connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
-            return self._assign_topic(connection, video_id, title)
+            return self._assign_topic(connection, video_id, title, replace)
 
     def repair_invalid_topics(self) -> None:
         with self._connect() as connection:
@@ -169,7 +176,7 @@ class VideoLibraryRepository:
             )
 
     def _assign_topic(
-        self, connection: sqlite3.Connection, video_id: str, title: str,
+        self, connection: sqlite3.Connection, video_id: str, title: str, replace: Sequence[int] = (),
     ) -> VideoCollection:
         rows = connection.execute(
             """
@@ -178,7 +185,10 @@ class VideoLibraryRepository:
             WHERE c.thematic = 1 ORDER BY c.collection_id, m.position
             """
         ).fetchall()
-        valid = [row for row in rows if normalize_topic_title(row["title"])]
+        valid = [
+            row for row in rows
+            if normalize_topic_title(row["title"]) and row["collection_id"] not in replace
+        ]
         target = next((row for row in valid if row["video_id"] == video_id), None)
         if target is None:
             target = next(
@@ -186,12 +196,21 @@ class VideoLibraryRepository:
                 None,
             )
         if target is None:
-            collection_id = connection.execute(
-                "INSERT INTO collections (title, thematic) VALUES (?, 1)", (title,),
-            ).lastrowid
+            renamed = next(
+                (collection_id for collection_id in replace
+                 if [row["video_id"] for row in rows if row["collection_id"] == collection_id] == [video_id]),
+                None,
+            )
+            if renamed is not None:
+                collection_id = renamed
+                connection.execute("UPDATE collections SET title = ? WHERE collection_id = ?", (title, collection_id))
+            else:
+                collection_id = connection.execute(
+                    "INSERT INTO collections (title, thematic) VALUES (?, 1)", (title,),
+                ).lastrowid
         else:
             collection_id, title = target["collection_id"], target["title"]
-        members = [row for row in valid if row["collection_id"] == collection_id and row["video_id"]]
+        members = [row for row in rows if row["collection_id"] == collection_id and row["video_id"]]
         video_ids = [row["video_id"] for row in members]
         if video_id not in video_ids:
             position = members[-1]["position"] + 1 if members else 0
@@ -203,7 +222,14 @@ class VideoLibraryRepository:
         invalid_ids = {row["collection_id"] for row in rows if not normalize_topic_title(row["title"])}
         connection.executemany(
             "DELETE FROM collection_videos WHERE collection_id = ? AND video_id = ?",
-            [(invalid_id, video_id) for invalid_id in invalid_ids],
+            [(invalid_id, video_id) for invalid_id in invalid_ids.union(replace) if invalid_id != collection_id],
+        )
+        connection.executemany(
+            """
+            DELETE FROM collections WHERE collection_id = ? AND thematic = 1
+                AND NOT EXISTS (SELECT 1 FROM collection_videos WHERE collection_id = collections.collection_id)
+            """,
+            [(replaced_id,) for replaced_id in replace],
         )
         return VideoCollection(collection_id=collection_id, title=title, video_ids=video_ids, thematic=True)
 
@@ -219,6 +245,21 @@ class VideoLibraryRepository:
                 """,
                 (video_id, "", content),
             )
+            connection.execute("UPDATE videos SET summary_status = 'ready' WHERE video_id = ?", (video_id,))
+
+    def set_summary_status(self, video_id: str, status: SummaryStatus) -> None:
+        with self._connect() as connection:
+            connection.execute("UPDATE videos SET summary_status = ? WHERE video_id = ?", (status, video_id))
+
+    def pending_summary(self) -> VideoMeta | None:
+        with self._connect() as connection:
+            row = connection.execute(
+                """
+                SELECT * FROM videos WHERE status = 'indexed' AND summary_status = 'pending'
+                ORDER BY updated_at, rowid LIMIT 1
+                """
+            ).fetchone()
+        return self._row_to_video(row) if row else None
 
     def list_frames(self, video_id: str) -> list[KeyFrame]:
         with self._connect() as connection:
@@ -245,6 +286,7 @@ class VideoLibraryRepository:
     def clear_summary(self, video_id: str) -> None:
         with self._connect() as connection:
             connection.execute("DELETE FROM summaries WHERE video_id = ?", (video_id,))
+            connection.execute("UPDATE videos SET summary_status = 'idle' WHERE video_id = ?", (video_id,))
 
     def get_summary(self, video_id: str) -> str | None:
         with self._connect() as connection:
@@ -295,6 +337,8 @@ class VideoLibraryRepository:
                 ("youtube_id", "TEXT"),
                 ("allow_audio_download", "INTEGER NOT NULL DEFAULT 0"),
                 ("visual_error", "TEXT"),
+                ("processing_revision", "INTEGER NOT NULL DEFAULT 0"),
+                ("summary_status", "TEXT NOT NULL DEFAULT 'idle'"),
             ):
                 if name not in columns:
                     connection.execute(f"ALTER TABLE videos ADD COLUMN {name} {definition}")
@@ -343,6 +387,13 @@ class VideoLibraryRepository:
                 )
                 """
             )
+            if "summary_status" not in columns:
+                connection.execute(
+                    """
+                    UPDATE videos SET summary_status = 'ready'
+                    WHERE EXISTS (SELECT 1 FROM summaries WHERE summaries.video_id = videos.video_id AND focus = '')
+                    """
+                )
 
     def _row_to_video(self, row: sqlite3.Row) -> VideoMeta:
         return VideoMeta.model_validate(dict(row))

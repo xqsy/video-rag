@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from pathlib import Path
 import re
+from typing import TYPE_CHECKING
 
 from loguru import logger
 
@@ -32,7 +33,9 @@ from video_rag.generation.vision import (
 from video_rag.ingest.frames import sample_chat_frames
 from video_rag.retrieval.dense import DenseRetriever
 from video_rag.schemas import Answer, Chunk, FrameReference, FrameResult, KeyFrame, RetrievalResult, VideoMeta, VideoSource
-from video_rag.services import VideoLibraryService
+
+if TYPE_CHECKING:
+    from video_rag.services import VideoLibraryService
 
 
 SOURCE_MARKER = re.compile(r"\[\[?(S\d+)\]\]?", re.IGNORECASE)

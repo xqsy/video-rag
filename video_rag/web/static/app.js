@@ -9,7 +9,7 @@ const state = {
   chatByVideo: loadJson("chatByVideo", {}),
   libraryLoaded: false,
   refreshInFlight: null,
-  notificationTimer: null,
+  acceptedVideos: new Map(),
   youtubeApi: null,
   youtubeSession: null,
   previewVideoId: null,
@@ -23,7 +23,7 @@ const state = {
 };
 
 const elements = Object.fromEntries([
-  "notification", "notification-text", "dismiss-notification", "tab-chat", "tab-library",
+  "notifications", "tab-chat", "tab-library",
   "workspace-title", "library-title", "video-select", "video-player", "video-frame", "video-empty",
   "video-empty-title", "video-empty-text", "youtube-player", "youtube-link", "dialogue-scope",
   "workspace-grid", "viewer", "viewer-toolbar", "group-panel", "group-videos", "group-empty",
@@ -34,7 +34,7 @@ const elements = Object.fromEntries([
   "chat-error", "chat-messages", "chat-form", "question-input", "clear-chat", "add-dialog",
   "add-feedback", "upload-form", "upload-file", "upload-mode", "upload-mode-field", "upload-profile",
   "upload-language", "upload-collection-field", "upload-collection-title", "youtube-form",
-  "youtube-url", "youtube-audio", "collection-list", "collections-empty", "collection-form",
+  "youtube-url", "collection-list", "collections-empty", "collection-form",
   "collection-editor", "collection-title", "collection-videos", "collection-error",
   "library-search-form", "library-search-scope", "library-search-question", "library-search-results",
   "library-list", "library-empty", "chat-message-template", "library-card-template",
@@ -64,18 +64,30 @@ function showText(target, text) {
   target.classList.toggle("hidden", !text);
 }
 
-function dismissNotification() {
-  window.clearTimeout(state.notificationTimer);
-  showText(elements.notificationText, "");
-  elements.notification.classList.add("hidden");
-}
-
-function notify(message, isError = false) {
-  window.clearTimeout(state.notificationTimer);
-  elements.notification.classList.toggle("error", isError);
-  showText(elements.notificationText, message);
-  elements.notification.classList.remove("hidden");
-  if (!isError) state.notificationTimer = window.setTimeout(dismissNotification, 5500);
+function notify(message, isError = false, details = "") {
+  const toast = document.createElement("article");
+  toast.className = isError ? "notification error" : "notification";
+  const copy = document.createElement("div");
+  const text = document.createElement("strong");
+  text.textContent = message;
+  copy.append(text);
+  if (details) {
+    const body = document.createElement("p");
+    body.textContent = details;
+    copy.append(body);
+  }
+  const close = document.createElement("button");
+  close.type = "button";
+  close.className = "close-button";
+  close.setAttribute("aria-label", "Закрыть уведомление");
+  close.textContent = "×";
+  close.addEventListener("click", () => toast.remove());
+  toast.append(copy, close);
+  elements.notifications.append(toast);
+  if (elements.notifications.children.length > 3) elements.notifications.firstElementChild.remove();
+  window.setTimeout(() => {
+    if (!toast.contains(document.activeElement)) toast.remove();
+  }, isError ? 9000 : 5500);
 }
 
 function selectedValues(list) {
@@ -676,7 +688,7 @@ async function renderSummary(feedback = "") {
   if (state.dialogueScope !== "single") return;
   const video = getSelectedVideo();
   const ready = video?.status === "indexed";
-  const generating = state.summariesInProgress.has(video?.video_id);
+  const generating = state.summariesInProgress.has(video?.video_id) || video?.summary_status === "pending";
   elements.generateSummary.disabled = !ready || generating;
   elements.generateSummary.textContent = generating ? "Создаю конспект…" : "Создать конспект";
   elements.summaryFeedback.classList.toggle("error", Boolean(feedback));
@@ -698,6 +710,8 @@ async function renderSummary(feedback = "") {
     if (data.summary) {
       renderSummaryContent(data, video.video_id);
       elements.generateSummary.textContent = "Обновить конспект";
+    } else if (video.summary_status === "failed") {
+      showSummaryText("Автоматически создать конспект не удалось. Попробуйте создать его вручную.");
     } else {
       showSummaryText("Создайте конспект, чтобы сохранить основные моменты видео.");
     }
@@ -744,13 +758,24 @@ function renderLibrary() {
     const failed = video.status === "failed";
     const pathname = `/api/videos/${encodeURIComponent(video.video_id)}`;
     const topic = state.collections.find((item) => item.thematic && item.video_ids.includes(video.video_id));
+    const titleKey = (text) => text.normalize("NFKC").toLowerCase()
+      .replace(/\.(mp4|mkv|mov|webm|wav|mp3|m4a)$/i, "").replace(/\(\d{3,4}p\)$/, "")
+      .replace(/[^\p{L}\p{N}]+/gu, "");
+    const copiedTopic = topic && titleKey(topic.title) === titleKey(video.title);
     card.dataset.videoId = video.video_id;
     find(".library-title").textContent = video.title;
+    if (video.youtube_id || !/\.(wav|mp3|m4a)$/i.test(video.title)) {
+      const preview = find(".library-preview img");
+      preview.addEventListener("load", () => preview.classList.add("loaded"));
+      preview.addEventListener("error", () => preview.classList.remove("loaded"));
+      preview.classList.remove("hidden");
+      preview.src = `${pathname}/preview?v=${video.processing_revision ?? 0}`;
+    }
 
     for (const value of [
       video.youtube_id ? "YouTube" : "",
       video.duration_seconds == null ? "" : formatDuration(video.duration_seconds),
-      topic?.title,
+      copiedTopic ? "" : topic?.title,
     ]) {
       if (!value) continue;
       const item = document.createElement("span");
@@ -788,7 +813,8 @@ function renderLibrary() {
     });
 
     const topicButton = find(".topic-button");
-    topicButton.classList.toggle("hidden", !ready || Boolean(topic));
+    topicButton.classList.toggle("hidden", !ready || Boolean(topic && !copiedTopic));
+    if (copiedTopic) topicButton.textContent = "Уточнить тему";
     topicButton.addEventListener("click", () => runVideoAction(video, async () => {
       const collection = await apiJson(`${pathname}/topic`, { method: "POST" });
       return `Видео добавлено в подборку «${collection.title}».`;
@@ -878,7 +904,7 @@ function retryVideo(video, profile) {
     await apiJson(`/api/videos/${encodeURIComponent(video.video_id)}/retry`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ profile }),
+      body: JSON.stringify({ profile, ...(video.youtube_id ? { allow_audio_download: true } : {}) }),
     });
     return "Видео снова в очереди на обработку.";
   }, "Не удалось повторить обработку. Попробуйте ещё раз.");
@@ -1152,6 +1178,7 @@ async function refreshVideos(afterMutation = false) {
     if (state.libraryLoaded && JSON.stringify([videos, collections]) === JSON.stringify([state.videos, state.collections])) return;
     const previousVideo = getSelectedVideo();
     const firstLoad = !state.libraryLoaded;
+    announceProcessing(videos);
     state.libraryLoaded = true;
     state.videos = videos;
     state.collections = collections;
@@ -1166,6 +1193,28 @@ async function refreshVideos(afterMutation = false) {
     await state.refreshInFlight;
   } finally {
     state.refreshInFlight = null;
+  }
+}
+
+function announceProcessing(videos) {
+  const previous = new Map(state.videos.map((video) => [video.video_id, video]));
+  for (const video of videos) {
+    const before = previous.get(video.video_id) || state.acceptedVideos.get(video.video_id);
+    state.acceptedVideos.delete(video.video_id);
+    if (!before) continue;
+    const newRevision = video.processing_revision !== before.processing_revision;
+    if (video.status === "indexed" && (before.status !== "indexed" || newRevision)) {
+      notify("Расшифровка готова", false, video.title);
+    } else if (video.status === "failed" && before.status !== "failed") {
+      notify("Не удалось обработать видео", true, video.title);
+    }
+    if (!state.summariesInProgress.has(video.video_id)) {
+      if (video.summary_status === "ready" && (before.summary_status !== "ready" || newRevision)) {
+        notify("Конспект готов", false, video.title);
+      } else if (video.summary_status === "failed" && before.summary_status !== "failed") {
+        notify("Не удалось создать конспект", true, video.title);
+      }
+    }
   }
 }
 
@@ -1240,7 +1289,9 @@ async function addToLibrary(form, add, fallback, pending) {
   elements.addFeedback.classList.remove("error");
   showText(elements.addFeedback, pending);
   try {
-    await add();
+    const added = await add();
+    const videos = Array.isArray(added) ? added : [added];
+    for (const video of videos) state.acceptedVideos.set(video.video_id, video);
     form.reset();
     updateUploadMode();
     showText(elements.addFeedback, "");
@@ -1248,7 +1299,8 @@ async function addToLibrary(form, add, fallback, pending) {
       elements.addDialog.close();
       selectTab("library", true);
     }
-    notify("Видео добавлено. Подготовка займёт некоторое время.");
+    notify(videos.length > 1 ? "Файлы загружены" : (form === elements.youtubeForm ? "Видео добавлено" : "Файл загружен"),
+      false, "Видео в очереди на обработку.");
     await refreshAfterMutation();
   } catch (error) {
     const message = actionError(error, fallback);
@@ -1294,7 +1346,7 @@ function updateUploadMode() {
 
 function submitYouTube(event) {
   event.preventDefault();
-  const body = JSON.stringify({ url: elements.youtubeUrl.value, allow_audio_download: elements.youtubeAudio.checked });
+  const body = JSON.stringify({ url: elements.youtubeUrl.value });
   addToLibrary(elements.youtubeForm, () => apiJson("/api/videos/youtube", {
     method: "POST", headers: { "Content-Type": "application/json" }, body,
   }), "Не удалось добавить видео. Проверьте ссылку и попробуйте снова.", "Добавляю видео с YouTube…");
@@ -1318,7 +1370,7 @@ function uploadOriginal(video) {
 
 async function generateSummary() {
   const video = getSelectedVideo();
-  if (video?.status !== "indexed" || state.summariesInProgress.has(video.video_id)) return;
+  if (video?.status !== "indexed" || video.summary_status === "pending" || state.summariesInProgress.has(video.video_id)) return;
   const id = video.video_id;
   state.summariesInProgress.add(id);
   state.summaryRequest++;
@@ -1328,6 +1380,8 @@ async function generateSummary() {
   showText(elements.summaryFeedback, "Собираю основные моменты видео…");
   try {
     const data = await apiJson(`/api/videos/${encodeURIComponent(id)}/summary`, { method: "POST" });
+    notify(video.summary_status === "ready" ? "Конспект обновлён" : "Конспект готов", false, video.title);
+    await refreshVideos(true).catch(() => {});
     if (getSelectedVideo()?.video_id === id) {
       renderSummaryContent(data, id);
       elements.generateSummary.textContent = "Обновить конспект";
@@ -1340,7 +1394,10 @@ async function generateSummary() {
     }
   } finally {
     state.summariesInProgress.delete(id);
-    if (getSelectedVideo()?.video_id === id) elements.generateSummary.disabled = getSelectedVideo().status !== "indexed";
+    if (getSelectedVideo()?.video_id === id) {
+      const current = getSelectedVideo();
+      elements.generateSummary.disabled = current.status !== "indexed" || current.summary_status === "pending";
+    }
   }
 }
 
@@ -1383,7 +1440,6 @@ async function init() {
   elements.videoPlayer.addEventListener("error", () => {
     if (elements.videoPlayer.hasAttribute("src")) playbackError("Не удалось воспроизвести файл.");
   });
-  elements.dismissNotification.addEventListener("click", dismissNotification);
   elements.chatForm.addEventListener("submit", submitQuestion);
   elements.uploadForm.addEventListener("submit", submitUpload);
   elements.youtubeForm.addEventListener("submit", submitYouTube);

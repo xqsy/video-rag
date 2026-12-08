@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 import re
 from shutil import copyfileobj
@@ -12,12 +12,13 @@ from loguru import logger
 
 from video_rag.config import settings
 from video_rag.generation.llm import OpenRouterLLM
-from video_rag.generation.topics import classify_topic, normalize_topic_title
+from video_rag.generation.topics import classify_topic, is_video_title_topic, normalize_topic_title
 from video_rag.ingest.asr import ASRProfile, TranscriptionResult, WhisperTranscriber
 from video_rag.ingest.audio import extract_audio
 from video_rag.ingest.chunker import chunk_transcription
-from video_rag.ingest.frames import KeyFrameExtractor
+from video_rag.ingest.frames import KeyFrameExtractor, extract_frame
 from video_rag.ingest.youtube import YouTubeImportError, YouTubeSource
+from video_rag.pipeline import VideoRAGPipeline
 from video_rag.retrieval.dense import DenseRetriever
 from video_rag.schemas import VideoCollection, VideoMeta
 from video_rag.storage.sqlite import VideoLibraryRepository
@@ -42,6 +43,7 @@ class VideoLibraryService:
         self.topic_model = OpenRouterLLM()
         self._job_lock = Lock()
         self._topic_lock = Lock()
+        self._summary_lock = Lock()
 
     def save_batch(
         self,
@@ -81,6 +83,13 @@ class VideoLibraryService:
             logger.exception("Could not index video {}", video.video_id)
         return True
 
+    def finish_pending_summary(self) -> bool:
+        video = self.repository.pending_summary()
+        if video is None:
+            return False
+        self._enrich_video(video)
+        return True
+
     def add_youtube(self, youtube_id: str, allow_audio_download: bool) -> VideoMeta:
         video = VideoMeta(
             video_id=uuid4().hex, source_path="", title=f"YouTube · {youtube_id}",
@@ -110,9 +119,11 @@ class VideoLibraryService:
                 self._safe_unlink(Path(video.source_path))
         return updated
 
-    def queue_retry(self, video_id: str, profile: ASRProfile) -> VideoMeta:
+    def queue_retry(
+        self, video_id: str, profile: ASRProfile, allow_audio_download: bool | None = None,
+    ) -> VideoMeta:
         with self._job_lock:
-            video = self.repository.queue_retry(video_id, profile)
+            video = self.repository.queue_retry(video_id, profile, allow_audio_download)
             if video is not None:
                 return video
             if self.get_video(video_id) is None:
@@ -140,16 +151,19 @@ class VideoLibraryService:
         if not source.is_file():
             raise FileNotFoundError(f"Source file not found: {source}")
 
-        resolved_video_id = self._resolve_video_id(source, preferred=video_id)
-        processing_meta = VideoMeta(
-            video_id=resolved_video_id,
-            source_path=str(source),
-            title=title or source.stem,
-            status="processing",
-            requested_language=language,
-            profile=profile,
-        )
-        self.repository.upsert_video(processing_meta)
+        with self._job_lock:
+            resolved_video_id = self._resolve_video_id(source, preferred=video_id)
+            existing = self.get_video(resolved_video_id)
+            processing_meta = VideoMeta(
+                video_id=resolved_video_id,
+                source_path=str(source),
+                title=title or source.stem,
+                status="processing",
+                requested_language=language,
+                profile=profile,
+                processing_revision=existing.processing_revision + 1 if existing else 1,
+            )
+            self.repository.upsert_video(processing_meta)
         return self._process_video(processing_meta, force)
 
     def _process_video(self, video: VideoMeta, force: bool) -> VideoMeta:
@@ -185,6 +199,7 @@ class VideoLibraryService:
                 "status": "indexed",
                 "error": None,
                 "visual_error": visual_error,
+                "summary_status": "pending" if settings.auto_summaries else "idle",
             })
             self.repository.upsert_video(indexed_meta)
         except Exception as exc:
@@ -192,12 +207,20 @@ class VideoLibraryService:
                 video.model_copy(update={"status": "failed", "error": str(exc)[-700:]})
             )
             raise
+        self._enrich_video(indexed_meta)
+        return self.get_video(video.video_id) or indexed_meta
+
+    def _enrich_video(self, video: VideoMeta) -> None:
+        if video.summary_status == "pending":
+            try:
+                self.generate_summary(video.video_id)
+            except Exception:
+                logger.exception("Could not summarize video {}", video.video_id)
         if settings.auto_topic_collections:
             try:
                 self.assign_topic(video.video_id)
             except Exception:
                 logger.exception("Could not classify video {}", video.video_id)
-        return indexed_meta
 
     def _transcribe_local(self, video: VideoMeta, path: str | Path, force: bool) -> TranscriptionResult:
         audio_path = extract_audio(path, settings.audio_dir / f"{video.video_id}.wav")
@@ -207,7 +230,12 @@ class VideoLibraryService:
         )
 
     def _transcribe_youtube(self, video: VideoMeta, info: dict, force: bool) -> TranscriptionResult:
-        transcription = self.youtube.transcript(video, info)
+        try:
+            transcription = self.youtube.transcript(video, info)
+        except YouTubeImportError:
+            if not video.allow_audio_download:
+                raise
+            transcription = None
         if transcription is not None:
             path = settings.transcripts_dir / f"{video.video_id}__youtube__{video.profile}.json"
             path.write_text(transcription.model_dump_json(indent=2), encoding="utf-8")
@@ -226,7 +254,10 @@ class VideoLibraryService:
                 raise FileNotFoundError("Видео не найдено.")
             if video.status in ("new", "processing"):
                 raise ValueError("Видео уже в очереди или обрабатывается.")
-            processing = video.model_copy(update={"status": "processing", "profile": profile, "error": None})
+            processing = video.model_copy(update={
+                "status": "processing", "profile": profile, "error": None,
+                "processing_revision": video.processing_revision + 1, "summary_status": "idle",
+            })
             self.repository.upsert_video(processing)
         return self._process_video(processing, force=True)
 
@@ -261,9 +292,14 @@ class VideoLibraryService:
                 item for item in self.repository.list_collections()
                 if item.thematic and normalize_topic_title(item.title)
             ]
-            for item in collections:
-                if video_id in item.video_ids:
-                    return item
+            copied = [
+                item.collection_id for item in collections
+                if video_id in item.video_ids and is_video_title_topic(item.title, video.title)
+            ]
+            collections = [item for item in collections if item.collection_id not in copied]
+            assigned = next((item for item in collections if video_id in item.video_ids), None)
+            if assigned and not copied:
+                return assigned
             transcript = self.load_transcript(video_id)
             if transcript is None:
                 raise ValueError("Транскрипт видео отсутствует.")
@@ -271,7 +307,7 @@ class VideoLibraryService:
                 self.topic_model, video.title, transcript, self.get_summary(video_id),
                 [item.title for item in collections],
             )
-            return self.repository.assign_topic(video_id, topic)
+            return self.repository.assign_topic(video_id, topic, replace=copied)
 
     def get_video(self, video_id: str) -> VideoMeta | None:
         return self.repository.get_video(video_id)
@@ -279,8 +315,43 @@ class VideoLibraryService:
     def get_summary(self, video_id: str) -> str | None:
         return self.repository.get_summary(video_id=video_id)
 
-    def save_summary(self, video_id: str, content: str) -> None:
-        self.repository.save_summary(video_id=video_id, content=content)
+    def generate_summary(
+        self, video_id: str, *, force: bool = False, summarize: Callable[[str], str] | None = None,
+    ) -> str:
+        video = self.get_video(video_id)
+        if video is None:
+            raise LookupError("Видео не найдено.")
+        if video.status != "indexed":
+            raise ValueError("Видео ещё не проиндексировано.")
+        refresh = force and video.summary_status != "pending"
+        with self._summary_lock:
+            with self._job_lock:
+                current = self.get_video(video_id)
+                if current is None or current.status != "indexed" or current.processing_revision != video.processing_revision:
+                    raise ValueError("Видео изменилось. Попробуйте ещё раз.")
+                saved = self.get_summary(video_id)
+                if saved and not refresh:
+                    self.repository.set_summary_status(video_id, "ready")
+                    return saved
+                self.repository.set_summary_status(video_id, "pending")
+            try:
+                summary = (summarize or VideoRAGPipeline(library=self).summarize)(video_id)
+                if not summary.strip():
+                    raise RuntimeError("Конспект пуст.")
+            except Exception:
+                with self._job_lock:
+                    if self._summary_is_current(video):
+                        self.repository.set_summary_status(video_id, "ready" if saved else "failed")
+                raise
+            with self._job_lock:
+                if not self._summary_is_current(video):
+                    raise ValueError("Видео изменилось. Попробуйте ещё раз.")
+                self.repository.save_summary(video_id, summary)
+            return summary
+
+    def _summary_is_current(self, video: VideoMeta) -> bool:
+        current = self.get_video(video.video_id)
+        return bool(current and current.status == "indexed" and current.processing_revision == video.processing_revision)
 
     def delete_video(self, video_id: str) -> None:
         with self._job_lock:
@@ -297,6 +368,8 @@ class VideoLibraryService:
             for frame in frames:
                 self._safe_unlink(Path(frame.path))
             self._delete_chat_frames(video_id)
+            for path in (settings.frames_dir / video_id).glob("preview-*.jpg"):
+                self._safe_unlink(path)
             if video.source_path:
                 self._safe_unlink(Path(video.source_path))
             self._safe_unlink(settings.audio_dir / f"{video_id}.wav")
@@ -309,6 +382,32 @@ class VideoLibraryService:
             return None
         latest = sorted(transcript_paths, key=lambda path: path.stat().st_mtime, reverse=True)[0]
         return TranscriptionResult.model_validate_json(latest.read_text(encoding="utf-8"))
+
+    def preview_path(self, video: VideoMeta) -> Path | None:
+        if not video.source_path:
+            return None
+        source = Path(video.source_path)
+        if source.suffix.lower() in {".wav", ".mp3", ".m4a"} or not source.is_file():
+            return None
+        try:
+            modified = source.stat().st_mtime_ns
+        except FileNotFoundError:
+            return None
+        target = settings.frames_dir / video.video_id / f"preview-{modified}.jpg"
+        if target.is_file():
+            return target
+        temporary = target.with_name(f"thumbnail-{uuid4().hex}.jpg")
+        seconds = min(video.duration_seconds * 0.18, 12) if video.duration_seconds else 1
+        if not extract_frame(source, seconds, temporary, max_width=384):
+            if seconds == 0 or not extract_frame(source, 0, temporary, max_width=384):
+                return None
+        with self._job_lock:
+            current = self.get_video(video.video_id)
+            if not current or current.source_path != video.source_path:
+                temporary.unlink(missing_ok=True)
+                return None
+            temporary.replace(target)
+        return target
 
     def frame_path(self, video_id: str, frame_id: str) -> Path | None:
         video = self.get_video(video_id)

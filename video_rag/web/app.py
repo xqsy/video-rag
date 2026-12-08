@@ -10,7 +10,7 @@ from sqlite3 import IntegrityError
 from threading import Event, Thread
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from loguru import logger
@@ -28,7 +28,7 @@ STATIC_DIR = BASE_DIR / "static"
 def run_indexing_worker(service: VideoLibraryService, stop: Event) -> None:
     while not stop.is_set():
         try:
-            if service.process_next_job():
+            if service.process_next_job() or service.finish_pending_summary():
                 continue
         except Exception:
             logger.exception("Could not read the indexing queue")
@@ -67,6 +67,10 @@ class ReindexRequest(BaseModel):
     profile: ASRProfile = "draft"
 
 
+class RetryRequest(ReindexRequest):
+    allow_audio_download: bool | None = None
+
+
 class FramePayload(BaseModel):
     frame_id: str
     seconds: float
@@ -90,7 +94,7 @@ class CollectionRequest(BaseModel):
 
 class YouTubeRequest(BaseModel):
     url: str = Field(min_length=1, max_length=2048)
-    allow_audio_download: bool = False
+    allow_audio_download: bool = True
 
 
 class VideoScopeRequest(BaseModel):
@@ -229,9 +233,9 @@ def attach_original(video_id: str, file: UploadFile = File(...)) -> VideoMeta:
 
 
 @app.post("/api/videos/{video_id}/retry", response_model=VideoMeta, status_code=202)
-def retry_video(video_id: str, request: ReindexRequest) -> VideoMeta:
+def retry_video(video_id: str, request: RetryRequest) -> VideoMeta:
     try:
-        return get_library_service().queue_retry(video_id, request.profile)
+        return get_library_service().queue_retry(video_id, request.profile, request.allow_audio_download)
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
@@ -309,17 +313,31 @@ def summary_response(service: VideoLibraryService, video_id: str, summary: str |
 @app.post("/api/videos/{video_id}/summary", response_model=SummaryResponse)
 def generate_summary(video_id: str) -> SummaryResponse:
     service = get_library_service()
-    video = service.get_video(video_id)
-    if video is None:
-        raise HTTPException(status_code=404, detail="Видео не найдено.")
-    if video.status != "indexed":
-        raise HTTPException(status_code=400, detail="Видео ещё не проиндексировано.")
     try:
-        summary = get_pipeline().summarize(video_id)
-        service.save_summary(video_id, summary)
+        summary = service.generate_summary(video_id, force=True, summarize=get_pipeline().summarize)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Ошибка генерации конспекта: {exc}") from exc
     return summary_response(service, video_id, summary)
+
+
+@app.get("/api/videos/{video_id}/preview", response_model=None)
+def get_preview(video_id: str) -> FileResponse | RedirectResponse:
+    service = get_library_service()
+    video = service.get_video(video_id)
+    if video is not None:
+        if video.youtube_id and re.fullmatch(r"[A-Za-z0-9_-]{11}", video.youtube_id):
+            return RedirectResponse(
+                f"https://i.ytimg.com/vi/{video.youtube_id}/mqdefault.jpg",
+                headers={"Cache-Control": "public, max-age=300"},
+            )
+        path = service.preview_path(video)
+        if path is not None:
+            return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=300"})
+    raise HTTPException(status_code=404, detail="Превью недоступно.")
 
 
 @app.get("/api/videos/{video_id}/frames/{frame_id}")

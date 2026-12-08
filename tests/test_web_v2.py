@@ -77,6 +77,7 @@ def library(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "sqlite_path", tmp_path / "library.db")
     monkeypatch.setattr(settings, "openrouter_vision_model", None)
     monkeypatch.setattr(settings, "auto_topic_collections", False)
+    monkeypatch.setattr(settings, "auto_summaries", False)
     service = VideoLibraryService(
         retriever=DenseRetriever(embedder=FixtureEmbedder()),
         transcriber=FixtureTranscriber(),
@@ -243,6 +244,8 @@ def test_youtube_import_uses_original_captions(library, monkeypatch, automatic):
         {"id": 0, "start": 1.0, "end": 3.0, "text": "Trasa prowadzi przez most."},
     ]
     assert not service.transcriber.languages
+    preview = client.get(f"/api/videos/{video_id}/preview", follow_redirects=False)
+    assert preview.headers["location"] == "https://i.ytimg.com/vi/abcdefghijk/mqdefault.jpg"
     assert client.get(f"/api/videos/{video_id}/file").status_code == 404
     assert client.get(f"/api/videos/{video_id}/jump/00:01").json()["seconds"] == 1
     assert client.post(f"/api/videos/{video_id}/summary").status_code == 200
@@ -255,6 +258,7 @@ def test_youtube_download_permission_original_audio_and_file_recovery(
     downloads = []
     info = {
         "title": "Most",
+        "subtitles": {"pl": [{"ext": "json3", "url": "https://example.test/unavailable-caption"}]},
         "formats": [
             {
                 "format_id": "pl",
@@ -294,24 +298,30 @@ def test_youtube_download_permission_original_audio_and_file_recovery(
         def prepare_filename(self, data):
             return self.options["outtmpl"].replace("%(ext)s", "wav")
 
+        def urlopen(self, url):
+            raise RuntimeError("HTTP 403: captions unavailable")
+
     monkeypatch.setattr(YouTubeSource, "_client", lambda self, **kwargs: FakeYoutubeDL(kwargs))
     for suffix, permitted, status in (
         ("abcdefghijk", False, "failed"),
-        ("abcdefghijk", True, "indexed"),
+        ("abcdefghijk", None, "indexed"),
         ("lmnopqrstuv", False, "failed"),
     ):
-        added = client.post(
-            "/api/videos/youtube",
-            json={
-                "url": f"https://youtu.be/{suffix}",
-                "allow_audio_download": permitted,
-            },
-        ).json()
+        request = {"url": f"https://youtu.be/{suffix}"}
+        if permitted is not None:
+            request["allow_audio_download"] = permitted
+        added = client.post("/api/videos/youtube", json=request).json()
         video_id = added["video_id"]
         assert service.process_next_job()
         video = client.get(f"/api/videos/{video_id}").json()
         assert video["status"] == status
-    assert downloads == ["pl"]
+        if suffix == "abcdefghijk" and permitted is False:
+            assert client.post(
+                f"/api/videos/{video_id}/retry", json={"allow_audio_download": True},
+            ).status_code == 202
+            assert service.process_next_job()
+            assert client.get(f"/api/videos/{video_id}").json()["status"] == "indexed"
+    assert downloads == ["pl", "pl"]
     assert "частоту" in video["error"]
     assert (
         client.post(
@@ -592,17 +602,72 @@ def test_thematic_group_uses_summary_and_can_assign_automatically(
     assert updated["title"] == "Маршруты" and updated["video_ids"] == [first, second]
 
 
-def test_thematic_group_uses_video_title_if_model_returns_none(library, wav_payload, monkeypatch):
+def test_thematic_group_replaces_a_copied_title(library, wav_payload, monkeypatch):
     client, service = library
-    monkeypatch.setattr(service.topic_model, "generate", lambda *args, **kwargs: "**None**")
+    title = "Зритель придумал необычный маршрут.wav"
     [item] = client.post(
-        "/api/videos/batch", files=[("files", ("Городские прогулки (480p).wav", wav_payload))]
+        "/api/videos/batch", files=[("files", (title, wav_payload))]
     ).json()
     assert service.process_next_job()
-    topic = client.post(f"/api/videos/{item['video_id']}/topic").json()
-    assert topic["title"] == "Городские прогулки"
+    video_id = item["video_id"]
+    copied = service.repository.assign_topic(video_id, title.removesuffix(".wav"))
+    monkeypatch.setattr(service.topic_model, "generate", lambda *args, **kwargs: "**None**")
+    assert client.post(f"/api/videos/{video_id}/topic").status_code == 400
+    assert client.get("/api/collections").json() == [copied.model_dump()]
+    replies = iter([title.removesuffix(".wav"), "Городские маршруты"])
+    monkeypatch.setattr(service.topic_model, "generate", lambda *args, **kwargs: next(replies))
+    topic = client.post(f"/api/videos/{video_id}/topic").json()
+    assert topic["title"] == "Городские маршруты"
+    assert topic["collection_id"] == copied.collection_id
     rejected = client.put(
         f"/api/collections/{topic['collection_id']}", json={"title": "NULL", "video_ids": []}
     )
     assert rejected.status_code == 422
     assert client.get("/api/collections").json() == [topic]
+
+
+def test_upload_prepares_summary_topic_and_preview(library, map_payload, monkeypatch):
+    client, service = library
+    monkeypatch.setattr(settings, "auto_summaries", True)
+    monkeypatch.setattr(settings, "auto_topic_collections", True)
+    summary = "## Тезисы\n\n- В видео показан маршрут."
+    summaries = []
+
+    def summarize(_pipeline, video_id):
+        assert service.get_video(video_id).summary_status == "pending"
+        count = len(summaries)
+        summaries.append(video_id)
+        if count == 2:
+            raise RuntimeError("Temporary model failure")
+        return summary
+
+    def pick_topic(messages, **kwargs):
+        prompt = messages[-1]["content"]
+        if "Запасная запись" not in prompt:
+            assert summary in prompt
+        return "Городские маршруты"
+
+    monkeypatch.setattr(VideoRAGPipeline, "summarize", summarize)
+    monkeypatch.setattr(service.topic_model, "generate", pick_topic)
+    items = client.post("/api/videos/batch", files=[
+        ("files", ("Первая запись.mp4", map_payload)),
+        ("files", ("Вторая запись.mp4", map_payload)),
+        ("files", ("Запасная запись.mp4", map_payload)),
+    ]).json()
+    for item in items:
+        assert service.process_next_job()
+    ids = [item["video_id"] for item in items]
+    assert summaries == ids
+    for video_id in ids[:2]:
+        video = client.get(f"/api/videos/{video_id}").json()
+        assert (video["status"], video["summary_status"], video["processing_revision"]) == ("indexed", "ready", 1)
+        assert client.get(f"/api/videos/{video_id}/summary").json()["summary"] == summary
+    failed = client.get(f"/api/videos/{ids[-1]}").json()
+    assert (failed["status"], failed["summary_status"]) == ("indexed", "failed")
+    [topic] = client.get("/api/collections").json()
+    assert topic["video_ids"] == ids
+    preview_url = f"/api/videos/{ids[0]}/preview"
+    preview = client.get(preview_url)
+    assert preview.headers["content-type"] == "image/jpeg"
+    assert preview.content.startswith(b"\xff\xd8")
+    assert client.get(preview_url).content == preview.content

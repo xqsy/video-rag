@@ -3,6 +3,9 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 
+SummaryStatus = Literal["idle", "pending", "ready", "failed"]
+
+
 class VideoMeta(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)
 
@@ -18,6 +21,8 @@ class VideoMeta(BaseModel):
     youtube_id: str | None = None
     allow_audio_download: bool = False
     visual_error: str | None = None
+    processing_revision: int = 0
+    summary_status: SummaryStatus = "idle"
 
 
 class VideoCollection(BaseModel):
