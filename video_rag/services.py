@@ -1,6 +1,13 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
 from pathlib import Path
+from shutil import copyfileobj
+from threading import Lock
+from typing import BinaryIO
+from uuid import uuid4
+
+from loguru import logger
 
 from video_rag.config import settings
 from video_rag.ingest.asr import ASRProfile, TranscriptionResult, WhisperTranscriber
@@ -23,6 +30,54 @@ class VideoLibraryService:
         self.repository = repository or VideoLibraryRepository()
         self.retriever = retriever or DenseRetriever()
         self.transcriber = transcriber or WhisperTranscriber()
+        self._job_lock = Lock()
+
+    def save_batch(
+        self,
+        files: Sequence[tuple[str, BinaryIO]],
+        profile: ASRProfile,
+        language: str | None,
+        collection_title: str | None,
+    ) -> list[VideoMeta]:
+        videos = []
+        try:
+            for name, stream in files:
+                video_id = uuid4().hex
+                suffix = Path(name).suffix or ".bin"
+                target = (settings.videos_dir / f"{video_id}{suffix}").resolve()
+                video = VideoMeta(
+                    video_id=video_id, source_path=str(target), title=name,
+                    profile=profile, requested_language=language,
+                )
+                videos.append(video)
+                with target.open("xb") as destination:
+                    copyfileobj(stream, destination)
+            self.repository.register_batch(videos, collection_title)
+        except Exception:
+            for video in videos:
+                self._safe_unlink(Path(video.source_path))
+            raise
+        return videos
+
+    def process_next_job(self) -> bool:
+        with self._job_lock:
+            video = self.repository.next_job()
+        if video is None:
+            return False
+        try:
+            self._process_video(video, force=True)
+        except Exception:
+            logger.exception("Could not index video {}", video.video_id)
+        return True
+
+    def queue_retry(self, video_id: str, profile: ASRProfile) -> VideoMeta:
+        with self._job_lock:
+            video = self.repository.queue_retry(video_id, profile)
+            if video is not None:
+                return video
+            if self.get_video(video_id) is None:
+                raise FileNotFoundError("Видео не найдено.")
+            raise ValueError("Видео уже в очереди или обрабатывается.")
 
     def save_upload(self, filename: str, payload: bytes) -> Path:
         suffix = Path(filename).suffix or ".bin"
@@ -42,63 +97,61 @@ class VideoLibraryService:
         video_id: str | None = None,
     ) -> VideoMeta:
         source = Path(source_path).expanduser().resolve()
-        if not source.exists():
+        if not source.is_file():
             raise FileNotFoundError(f"Source file not found: {source}")
 
         resolved_video_id = self._resolve_video_id(source, preferred=video_id)
-        video_title = title or source.stem
         processing_meta = VideoMeta(
             video_id=resolved_video_id,
             source_path=str(source),
-            title=video_title,
+            title=title or source.stem,
             status="processing",
+            requested_language=language,
+            profile=profile,
         )
         self.repository.upsert_video(processing_meta)
+        return self._process_video(processing_meta, force)
 
+    def _process_video(self, video: VideoMeta, force: bool) -> VideoMeta:
         try:
-            audio_path = extract_audio(source, settings.audio_dir / f"{resolved_video_id}.wav")
+            audio_path = extract_audio(video.source_path, settings.audio_dir / f"{video.video_id}.wav")
             transcription = self.transcriber.transcribe(
                 audio_path=audio_path,
-                video_id=resolved_video_id,
-                profile=profile,
-                language=language,
+                video_id=video.video_id,
+                profile=video.profile,
+                language=video.requested_language,
                 force=force,
             )
             chunks = chunk_transcription(transcription)
+            if not chunks:
+                raise ValueError("Речь не распознана. Проверьте звуковую дорожку и выбранный язык.")
             if hasattr(self.retriever.store, "delete_video"):
-                self.retriever.store.delete_video(resolved_video_id)
+                self.retriever.store.delete_video(video.video_id)
             self.retriever.index_chunks(chunks)
-            indexed_meta = VideoMeta(
-                video_id=resolved_video_id,
-                source_path=str(source),
-                title=video_title,
-                duration_seconds=transcription.duration_seconds,
-                language=transcription.language,
-                status="indexed",
-            )
+            indexed_meta = video.model_copy(update={
+                "duration_seconds": transcription.duration_seconds,
+                "language": transcription.language,
+                "status": "indexed",
+                "error": None,
+            })
             self.repository.upsert_video(indexed_meta)
             return indexed_meta
-        except Exception:
-            failed_meta = VideoMeta(
-                video_id=resolved_video_id,
-                source_path=str(source),
-                title=video_title,
-                status="failed",
+        except Exception as exc:
+            self.repository.upsert_video(
+                video.model_copy(update={"status": "failed", "error": str(exc)[-700:]})
             )
-            self.repository.upsert_video(failed_meta)
             raise
 
     def reindex_video(self, video_id: str, profile: ASRProfile = "draft") -> VideoMeta:
-        video = self.get_video(video_id)
-        if video is None:
-            raise FileNotFoundError(f"Video not found in library: {video_id}")
-        return self.ingest_file(
-            source_path=video.source_path,
-            profile=profile,
-            force=True,
-            title=video.title,
-            video_id=video.video_id,
-        )
+        with self._job_lock:
+            video = self.get_video(video_id)
+            if video is None:
+                raise FileNotFoundError("Видео не найдено.")
+            if video.status in ("new", "processing"):
+                raise ValueError("Видео уже в очереди или обрабатывается.")
+            processing = video.model_copy(update={"status": "processing", "profile": profile, "error": None})
+            self.repository.upsert_video(processing)
+        return self._process_video(processing, force=True)
 
     def list_videos(self) -> list[VideoMeta]:
         return self.repository.list_videos()
@@ -113,16 +166,19 @@ class VideoLibraryService:
         self.repository.save_summary(video_id=video_id, content=content)
 
     def delete_video(self, video_id: str) -> None:
-        video = self.repository.get_video(video_id)
-        if video is None:
-            return
-        if hasattr(self.retriever.store, "delete_video"):
-            self.retriever.store.delete_video(video_id)
-        self.repository.delete_video(video_id)
-        self._safe_unlink(Path(video.source_path))
-        self._safe_unlink(settings.audio_dir / f"{video_id}.wav")
-        for transcript_path in self._transcript_paths(video_id):
-            self._safe_unlink(transcript_path)
+        with self._job_lock:
+            video = self.repository.get_video(video_id)
+            if video is None:
+                return
+            if video.status == "processing":
+                raise ValueError("Дождитесь окончания обработки видео.")
+            if hasattr(self.retriever.store, "delete_video"):
+                self.retriever.store.delete_video(video_id)
+            self.repository.delete_video(video_id)
+            self._safe_unlink(Path(video.source_path))
+            self._safe_unlink(settings.audio_dir / f"{video_id}.wav")
+            for transcript_path in self._transcript_paths(video_id):
+                self._safe_unlink(transcript_path)
 
     def load_transcript(self, video_id: str) -> TranscriptionResult | None:
         transcript_paths = self._transcript_paths(video_id)

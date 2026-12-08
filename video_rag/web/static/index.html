@@ -99,7 +99,18 @@
                 <h3>Загрузить видео</h3>
               </div>
               <form id="upload-form" class="stack-form">
-                <input id="upload-file" type="file" accept=".mp4,.mkv,.mov,.wav,.mp3,.m4a" />
+                <input id="upload-file" type="file" accept=".mp4,.mkv,.mov,.webm,.wav,.mp3,.m4a" multiple required />
+                <label>
+                  Как добавить файлы
+                  <select id="upload-mode">
+                    <option value="separate">Добавить отдельно</option>
+                    <option value="collection">Создать подборку</option>
+                  </select>
+                </label>
+                <label id="upload-collection-field" class="hidden">
+                  Название подборки
+                  <input id="upload-collection-title" type="text" maxlength="160" />
+                </label>
                 <div class="form-row">
                   <label>
                     Качество транскрибации
@@ -114,6 +125,25 @@
                   </label>
                 </div>
                 <button type="submit">Загрузить и проиндексировать</button>
+              </form>
+            </article>
+
+            <article class="panel">
+              <h3>Подборки</h3>
+              <form id="collection-form" class="stack-form">
+                <label>
+                  Подборка
+                  <select id="collection-editor"></select>
+                </label>
+                <label>
+                  Название
+                  <input id="collection-title" type="text" maxlength="160" required />
+                </label>
+                <label>
+                  Видео в подборке
+                  <select id="collection-videos" size="5" multiple></select>
+                </label>
+                <button type="submit">Сохранить подборку</button>
               </form>
             </article>
 
@@ -147,6 +177,7 @@
           <button class="secondary open-chat-button">Открыть в чате</button>
         </div>
         <p class="library-path"></p>
+        <p class="library-error hidden"></p>
         <div class="library-actions">
           <select class="reindex-profile">
             <option value="draft">draft</option>

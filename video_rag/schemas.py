@@ -12,6 +12,15 @@ class VideoMeta(BaseModel):
     duration_seconds: float | None = None
     language: str | None = None
     status: Literal["new", "processing", "indexed", "failed"] = "new"
+    requested_language: str | None = None
+    profile: Literal["draft", "final"] = "draft"
+    error: str | None = None
+
+
+class VideoCollection(BaseModel):
+    collection_id: int
+    title: str
+    video_ids: list[str] = Field(default_factory=list)
 
 
 class Chunk(BaseModel):

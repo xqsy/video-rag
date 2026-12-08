@@ -1,11 +1,12 @@
 const state = {
   videos: [],
+  collections: [],
   selectedVideoId: localStorage.getItem("selectedVideoId") || "",
   activeTab: localStorage.getItem("activeTab") || "chat",
   chatByVideo: loadJson("chatByVideo", {}),
   activityTimerId: null,
   autoRefreshTimerId: null,
-  refreshInFlight: false,
+  refreshInFlight: null,
 };
 
 const elements = {
@@ -31,6 +32,13 @@ const elements = {
   uploadFile: document.getElementById("upload-file"),
   uploadProfile: document.getElementById("upload-profile"),
   uploadLanguage: document.getElementById("upload-language"),
+  uploadMode: document.getElementById("upload-mode"),
+  uploadCollectionField: document.getElementById("upload-collection-field"),
+  uploadCollectionTitle: document.getElementById("upload-collection-title"),
+  collectionForm: document.getElementById("collection-form"),
+  collectionEditor: document.getElementById("collection-editor"),
+  collectionTitle: document.getElementById("collection-title"),
+  collectionVideos: document.getElementById("collection-videos"),
   libraryCount: document.getElementById("library-count"),
   libraryList: document.getElementById("library-list"),
   chatTemplate: document.getElementById("chat-message-template"),
@@ -274,7 +282,7 @@ function selectTab(tab) {
 function updateStats() {
   const indexed = state.videos.filter((video) => video.status === "indexed").length;
   const failed = state.videos.filter((video) => video.status === "failed").length;
-  const processing = state.videos.filter((video) => video.status === "processing").length;
+  const processing = state.videos.filter((video) => ["new", "processing"].includes(video.status)).length;
   elements.stats.innerHTML = "";
   [
     ["Всего", state.videos.length],
@@ -403,6 +411,7 @@ async function renderSummary() {
 }
 
 function renderLibrary() {
+  const statuses = { new: "в очереди", processing: "обрабатывается", indexed: "готово", failed: "ошибка" };
   elements.libraryCount.textContent = String(state.videos.length);
   elements.libraryList.innerHTML = "";
   if (!state.videos.length) {
@@ -426,8 +435,15 @@ function renderLibrary() {
     const downloadSrt = fragment.querySelector(".download-srt");
 
     title.textContent = video.title;
-    meta.textContent = `${video.video_id} · ${video.status} · ${formatDuration(video.duration_seconds)} · ${video.language || "язык не определён"}`;
+    meta.textContent = `${statuses[video.status]} · ${formatDuration(video.duration_seconds)} · ${video.language || "язык не определён"}`;
     path.textContent = video.source_path;
+    const error = fragment.querySelector(".library-error");
+    error.textContent = video.error || "";
+    error.classList.toggle("hidden", !video.error);
+    reindexProfile.value = video.profile || "draft";
+    reindexButton.disabled = ["new", "processing"].includes(video.status);
+    reindexButton.textContent = video.status === "failed" ? "Повторить обработку" : "Переиндексировать";
+    deleteButton.disabled = video.status === "processing";
     openChatButton.disabled = video.status !== "indexed";
     openChatButton.addEventListener("click", () => {
       state.selectedVideoId = video.video_id;
@@ -441,16 +457,14 @@ function renderLibrary() {
 
     reindexButton.addEventListener("click", async () => {
       setBusy(reindexButton, true);
-      showActivity(`Переиндексирую видео: ${video.title}...`);
       try {
-        await apiJson(`/api/videos/${encodeURIComponent(video.video_id)}/reindex`, {
+        await apiJson(`/api/videos/${encodeURIComponent(video.video_id)}/retry`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ profile: reindexProfile.value }),
         });
-        setStatus(`Переиндексация завершена: ${video.title}`);
+        setStatus(`Видео добавлено в очередь: ${video.title}`);
         await refreshVideos();
-        showActivity(`Переиндексация завершена: ${video.title}`, false);
       } catch (error) {
         hideActivity();
         setStatus(error.message, true);
@@ -492,6 +506,53 @@ function renderLibrary() {
     card.dataset.videoId = video.video_id;
     elements.libraryList.appendChild(fragment);
   });
+}
+
+function selectedValues(select) {
+  return Array.from(select.selectedOptions, (option) => option.value);
+}
+
+function renderCollectionEditor(loadCollection = false) {
+  const id = elements.collectionEditor.value;
+  const collection = state.collections.find((item) => String(item.collection_id) === id);
+  const selected = loadCollection ? (collection?.video_ids || []) : selectedValues(elements.collectionVideos);
+  elements.collectionEditor.replaceChildren(new Option("Новая подборка", ""));
+  state.collections.forEach((item) => {
+    elements.collectionEditor.add(new Option(item.title, item.collection_id));
+  });
+  elements.collectionEditor.value = collection ? id : "";
+  if (loadCollection) {
+    elements.collectionTitle.value = collection?.title || "";
+  }
+  elements.collectionVideos.replaceChildren();
+  state.videos.forEach((video) => {
+    const option = new Option(video.title, video.video_id);
+    option.selected = selected.includes(video.video_id);
+    elements.collectionVideos.add(option);
+  });
+}
+
+async function submitCollection(event) {
+  event.preventDefault();
+  const id = elements.collectionEditor.value;
+  const title = elements.collectionTitle.value.trim();
+  if (!title) {
+    setStatus("Укажите название подборки.", true);
+    return;
+  }
+  try {
+    const collection = await apiJson(id ? `/api/collections/${id}` : "/api/collections", {
+      method: id ? "PUT" : "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ title, video_ids: selectedValues(elements.collectionVideos) }),
+    });
+    await refreshVideos();
+    elements.collectionEditor.value = String(collection.collection_id);
+    renderCollectionEditor(true);
+    setStatus(`Подборка сохранена: ${collection.title}`);
+  } catch (error) {
+    setStatus(error.message, true);
+  }
 }
 
 async function jumpToCitation(citation) {
@@ -541,22 +602,30 @@ async function apiJson(url, options = {}) {
 async function refreshVideos(options = {}) {
   const { silent = false } = options;
   if (state.refreshInFlight) {
-    return;
+    await state.refreshInFlight;
+    if (silent) return;
   }
-  state.refreshInFlight = true;
   if (!silent) {
     showActivity("Обновляю библиотеку и список видео...");
   }
-  try {
-    const videos = await apiJson("/api/videos");
+  state.refreshInFlight = (async () => {
+    const [videos, collections] = await Promise.all([apiJson("/api/videos"), apiJson("/api/collections")]);
+    if (silent && JSON.stringify([videos, collections]) === JSON.stringify([state.videos, state.collections])) {
+      return;
+    }
     state.videos = videos;
+    state.collections = collections;
     updateStats();
     populateVideoSelect();
     renderLibrary();
+    renderCollectionEditor();
     renderChat();
     await renderSummary();
+  })();
+  try {
+    await state.refreshInFlight;
   } finally {
-    state.refreshInFlight = false;
+    state.refreshInFlight = null;
     if (!silent) {
       hideActivity();
     }
@@ -574,7 +643,7 @@ function startAutoRefresh() {
     refreshVideos({ silent: true }).catch((error) => {
       setStatus(error.message, true);
     });
-  }, 10000);
+  }, 3000);
 }
 
 async function syncOnVisibilityChange() {
@@ -643,39 +712,43 @@ async function submitQuestion(event) {
 
 async function submitUpload(event) {
   event.preventDefault();
-  const file = elements.uploadFile.files?.[0];
-  if (!file) {
-    setStatus("Выберите файл для загрузки.", true);
+  const files = Array.from(elements.uploadFile.files);
+  const title = elements.uploadMode.value === "collection" ? elements.uploadCollectionTitle.value.trim() : "";
+  if (!files.length || (elements.uploadMode.value === "collection" && !title)) {
+    setStatus("Выберите файлы и укажите название, если создаёте подборку.", true);
     return;
   }
 
   const formData = new FormData();
-  formData.append("file", file);
+  files.forEach((file) => formData.append("files", file));
+  formData.append("collection_title", title);
   formData.append("profile", elements.uploadProfile.value);
   formData.append("language", elements.uploadLanguage.value.trim());
 
   const submitButton = elements.uploadForm.querySelector("button[type='submit']");
   setBusy(submitButton, true);
-  showActivity("Видео загружается и индексируется. Это может занять время...");
-  setStatus("Сохраняю файл и запускаю индексацию...");
+  showActivity("Загружаю файлы...");
   try {
-    const video = await apiJson("/api/videos/upload", {
+    const videos = await apiJson("/api/videos/batch", {
       method: "POST",
       body: formData,
     });
-    state.selectedVideoId = video.video_id;
-    localStorage.setItem("selectedVideoId", state.selectedVideoId);
     elements.uploadForm.reset();
-    setStatus(`Индексация завершена: ${video.title}`);
+    updateUploadMode();
     await refreshVideos();
-    showActivity(`Индексация завершена: ${video.title}`, false);
-    selectTab("chat");
+    setStatus(`Файлов в очереди на обработку: ${videos.length}.`);
   } catch (error) {
     hideActivity();
     setStatus(error.message, true);
   } finally {
     setBusy(submitButton, false);
   }
+}
+
+function updateUploadMode() {
+  const required = elements.uploadMode.value === "collection";
+  elements.uploadCollectionField.classList.toggle("hidden", !required);
+  elements.uploadCollectionTitle.required = required;
 }
 
 async function generateSummary() {
@@ -732,6 +805,9 @@ function attachEvents() {
   window.addEventListener("focus", syncOnVisibilityChange);
   elements.chatForm.addEventListener("submit", submitQuestion);
   elements.uploadForm.addEventListener("submit", submitUpload);
+  elements.uploadMode.addEventListener("change", updateUploadMode);
+  elements.collectionEditor.addEventListener("change", () => renderCollectionEditor(true));
+  elements.collectionForm.addEventListener("submit", submitCollection);
   elements.generateSummary.addEventListener("click", generateSummary);
   elements.clearChat.addEventListener("click", clearChat);
 }

@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
+from contextlib import contextmanager
 from pathlib import Path
 import sqlite3
 
 from video_rag.config import settings
-from video_rag.schemas import VideoMeta
+from video_rag.schemas import VideoCollection, VideoMeta
 from video_rag.utils import ensure_parent_dir
 
 
@@ -14,43 +16,63 @@ class VideoLibraryRepository:
         ensure_parent_dir(self.db_path)
         self._initialize()
 
-    def _normalize_focus(self, focus: str | None) -> str:
-        return (focus or "").strip()
-
     def upsert_video(self, video: VideoMeta) -> None:
         with self._connect() as connection:
-            connection.execute(
+            self._write_video(connection, video)
+
+    def _write_video(self, connection: sqlite3.Connection, video: VideoMeta) -> None:
+        values = video.model_dump()
+        columns = ", ".join(values)
+        parameters = ", ".join(f":{column}" for column in values)
+        updates = ", ".join(f"{column}=excluded.{column}" for column in values if column != "video_id")
+        connection.execute(
+            f"""
+            INSERT INTO videos ({columns}) VALUES ({parameters})
+            ON CONFLICT(video_id) DO UPDATE SET {updates}, updated_at=CURRENT_TIMESTAMP
+            """,
+            values,
+        )
+
+    def register_batch(self, videos: Sequence[VideoMeta], collection_title: str | None) -> None:
+        with self._connect() as connection:
+            for video in videos:
+                self._write_video(connection, video)
+            if collection_title:
+                self._save_collection(connection, collection_title, [video.video_id for video in videos])
+
+    def next_job(self) -> VideoMeta | None:
+        with self._connect() as connection:
+            row = connection.execute(
                 """
-                INSERT INTO videos (
-                    video_id,
-                    source_path,
-                    title,
-                    duration_seconds,
-                    language,
-                    status
-                ) VALUES (?, ?, ?, ?, ?, ?)
-                ON CONFLICT(video_id) DO UPDATE SET
-                    source_path=excluded.source_path,
-                    title=excluded.title,
-                    duration_seconds=excluded.duration_seconds,
-                    language=excluded.language,
-                    status=excluded.status,
-                    updated_at=CURRENT_TIMESTAMP
-                """,
-                (
-                    video.video_id,
-                    video.source_path,
-                    video.title,
-                    video.duration_seconds,
-                    video.language,
-                    video.status,
-                ),
+                UPDATE videos SET status = 'processing', updated_at = CURRENT_TIMESTAMP
+                WHERE video_id = (SELECT video_id FROM videos WHERE status = 'new' ORDER BY rowid LIMIT 1)
+                RETURNING *
+                """
+            ).fetchone()
+        return self._row_to_video(row) if row else None
+
+    def interrupt_jobs(self) -> None:
+        with self._connect() as connection:
+            connection.execute(
+                "UPDATE videos SET status = 'failed', error = ? WHERE status = 'processing'",
+                ("Обработка прервана. Запустите её повторно.",),
             )
+
+    def queue_retry(self, video_id: str, profile: str) -> VideoMeta | None:
+        with self._connect() as connection:
+            row = connection.execute(
+                """
+                UPDATE videos SET status = 'new', profile = ?, error = NULL
+                WHERE video_id = ? AND status NOT IN ('new', 'processing') RETURNING *
+                """,
+                (profile, video_id),
+            ).fetchone()
+        return self._row_to_video(row) if row else None
 
     def get_video(self, video_id: str) -> VideoMeta | None:
         with self._connect() as connection:
             row = connection.execute(
-                "SELECT video_id, source_path, title, duration_seconds, language, status FROM videos WHERE video_id = ?",
+                "SELECT * FROM videos WHERE video_id = ?",
                 (video_id,),
             ).fetchone()
         return self._row_to_video(row) if row else None
@@ -58,9 +80,55 @@ class VideoLibraryRepository:
     def list_videos(self) -> list[VideoMeta]:
         with self._connect() as connection:
             rows = connection.execute(
-                "SELECT video_id, source_path, title, duration_seconds, language, status FROM videos ORDER BY updated_at DESC, created_at DESC"
+                "SELECT * FROM videos ORDER BY updated_at DESC, rowid DESC"
             ).fetchall()
         return [self._row_to_video(row) for row in rows]
+
+    def list_collections(self) -> list[VideoCollection]:
+        with self._connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT c.collection_id, c.title, m.video_id
+                FROM collections c LEFT JOIN collection_videos m USING (collection_id)
+                ORDER BY c.collection_id, m.position
+                """
+            ).fetchall()
+        collections: dict[int, VideoCollection] = {}
+        for row in rows:
+            collection = collections.setdefault(
+                row["collection_id"],
+                VideoCollection(collection_id=row["collection_id"], title=row["title"]),
+            )
+            if row["video_id"] is not None:
+                collection.video_ids.append(row["video_id"])
+        return list(collections.values())
+
+    def save_collection(
+        self, title: str, video_ids: Sequence[str], collection_id: int | None = None,
+    ) -> VideoCollection:
+        with self._connect() as connection:
+            return self._save_collection(connection, title, list(dict.fromkeys(video_ids)), collection_id)
+
+    def _save_collection(
+        self, connection: sqlite3.Connection, title: str, video_ids: list[str],
+        collection_id: int | None = None,
+    ) -> VideoCollection:
+        if collection_id is None:
+            collection_id = connection.execute(
+                "INSERT INTO collections (title) VALUES (?)", (title,)
+            ).lastrowid
+        else:
+            result = connection.execute(
+                "UPDATE collections SET title = ? WHERE collection_id = ?", (title, collection_id)
+            )
+            if not result.rowcount:
+                raise LookupError("Подборка не найдена.")
+            connection.execute("DELETE FROM collection_videos WHERE collection_id = ?", (collection_id,))
+        connection.executemany(
+            "INSERT INTO collection_videos (collection_id, video_id, position) VALUES (?, ?, ?)",
+            [(collection_id, video_id, position) for position, video_id in enumerate(video_ids)],
+        )
+        return VideoCollection(collection_id=collection_id, title=title, video_ids=video_ids)
 
     def save_summary(self, video_id: str, content: str) -> None:
         with self._connect() as connection:
@@ -88,13 +156,20 @@ class VideoLibraryRepository:
             connection.execute("DELETE FROM summaries WHERE video_id = ?", (video_id,))
             connection.execute("DELETE FROM videos WHERE video_id = ?", (video_id,))
 
-    def _connect(self) -> sqlite3.Connection:
+    @contextmanager
+    def _connect(self):
         connection = sqlite3.connect(self.db_path)
         connection.row_factory = sqlite3.Row
-        return connection
+        connection.execute("PRAGMA foreign_keys = ON")
+        try:
+            with connection:
+                yield connection
+        finally:
+            connection.close()
 
     def _initialize(self) -> None:
         with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
             connection.execute(
                 """
                 CREATE TABLE IF NOT EXISTS videos (
@@ -106,6 +181,32 @@ class VideoLibraryRepository:
                     status TEXT NOT NULL,
                     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
                     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                )
+                """
+            )
+            columns = {row["name"] for row in connection.execute("PRAGMA table_info(videos)")}
+            for name, definition in (
+                ("requested_language", "TEXT"),
+                ("profile", "TEXT NOT NULL DEFAULT 'draft'"),
+                ("error", "TEXT"),
+            ):
+                if name not in columns:
+                    connection.execute(f"ALTER TABLE videos ADD COLUMN {name} {definition}")
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS collections (
+                    collection_id INTEGER PRIMARY KEY,
+                    title TEXT NOT NULL
+                )
+                """
+            )
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS collection_videos (
+                    collection_id INTEGER NOT NULL REFERENCES collections ON DELETE CASCADE,
+                    video_id TEXT NOT NULL REFERENCES videos ON DELETE CASCADE,
+                    position INTEGER NOT NULL,
+                    PRIMARY KEY (collection_id, video_id)
                 )
                 """
             )
@@ -123,11 +224,4 @@ class VideoLibraryRepository:
             )
 
     def _row_to_video(self, row: sqlite3.Row) -> VideoMeta:
-        return VideoMeta(
-            video_id=row["video_id"],
-            source_path=row["source_path"],
-            title=row["title"],
-            duration_seconds=row["duration_seconds"],
-            language=row["language"],
-            status=row["status"],
-        )
+        return VideoMeta.model_validate(dict(row))

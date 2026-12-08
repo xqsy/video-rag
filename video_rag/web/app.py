@@ -1,23 +1,53 @@
 from __future__ import annotations
 
+from asyncio import to_thread
+from contextlib import asynccontextmanager
 from functools import lru_cache
 from mimetypes import guess_type
 from pathlib import Path
+from sqlite3 import IntegrityError
+from threading import Event, Thread
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
+from loguru import logger
 
 from video_rag.generation.citations import parse_timecode
 from video_rag.ingest.asr import ASRProfile
 from video_rag.pipeline import VideoRAGPipeline
+from video_rag.schemas import VideoCollection, VideoMeta
 from video_rag.services import VideoLibraryService
 
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
 
-app = FastAPI(title="Video RAG Web")
+def run_indexing_worker(service: VideoLibraryService, stop: Event) -> None:
+    while not stop.is_set():
+        try:
+            if service.process_next_job():
+                continue
+        except Exception:
+            logger.exception("Could not read the indexing queue")
+        stop.wait(0.5)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    service = get_library_service()
+    service.repository.interrupt_jobs()
+    stop = Event()
+    worker = Thread(target=run_indexing_worker, args=(service, stop), daemon=True)
+    worker.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        await to_thread(worker.join)
+
+
+app = FastAPI(title="Video RAG Web", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 
@@ -46,13 +76,11 @@ class SummaryResponse(BaseModel):
     summary: str | None = None
 
 
-class VideoPayload(BaseModel):
-    video_id: str
-    title: str
-    source_path: str
-    duration_seconds: float | None = None
-    language: str | None = None
-    status: str
+class CollectionRequest(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    title: str = Field(min_length=1, max_length=160)
+    video_ids: list[str] = Field(default_factory=list)
 
 
 class AnswerPayload(BaseModel):
@@ -75,18 +103,17 @@ def index() -> FileResponse:
     return FileResponse(STATIC_DIR / "index.html")
 
 
-@app.get("/api/videos", response_model=list[VideoPayload])
-def list_videos() -> list[VideoPayload]:
-    videos = get_library_service().list_videos()
-    return [VideoPayload.model_validate(video.model_dump()) for video in videos]
+@app.get("/api/videos", response_model=list[VideoMeta])
+def list_videos() -> list[VideoMeta]:
+    return get_library_service().list_videos()
 
 
-@app.post("/api/videos/upload", response_model=VideoPayload)
+@app.post("/api/videos/upload", response_model=VideoMeta)
 def upload_video(
     file: UploadFile = File(...),
     profile: ASRProfile = Form("draft"),
     language: str = Form(""),
-) -> VideoPayload:
+) -> VideoMeta:
     filename = file.filename or "video.bin"
     payload = file.file.read()
     file.file.close()
@@ -104,33 +131,84 @@ def upload_video(
         )
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Не удалось обработать файл: {exc}") from exc
-    return VideoPayload.model_validate(video.model_dump())
+    return video
 
 
-@app.post("/api/videos/{video_id}/reindex", response_model=VideoPayload)
-def reindex_video(video_id: str, request: ReindexRequest) -> VideoPayload:
+@app.post("/api/videos/batch", response_model=list[VideoMeta], status_code=202)
+def upload_batch(
+    files: list[UploadFile] = File(...),
+    profile: ASRProfile = Form("draft"),
+    language: str = Form(""),
+    collection_title: str = Form("", max_length=160),
+) -> list[VideoMeta]:
+    return get_library_service().save_batch(
+        [(Path(file.filename or "video.bin").name, file.file) for file in files],
+        profile, language.strip() or None, collection_title.strip() or None,
+    )
+
+
+@app.post("/api/videos/{video_id}/reindex", response_model=VideoMeta)
+def reindex_video(video_id: str, request: ReindexRequest) -> VideoMeta:
     service = get_library_service()
     try:
-        video = service.reindex_video(video_id, profile=request.profile)
+        return service.reindex_video(video_id, profile=request.profile)
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Не удалось переиндексировать видео: {exc}") from exc
-    return VideoPayload.model_validate(video.model_dump())
+
+
+@app.post("/api/videos/{video_id}/retry", response_model=VideoMeta, status_code=202)
+def retry_video(video_id: str, request: ReindexRequest) -> VideoMeta:
+    try:
+        return get_library_service().queue_retry(video_id, request.profile)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 @app.delete("/api/videos/{video_id}")
 def delete_video(video_id: str) -> dict[str, str]:
-    get_library_service().delete_video(video_id)
+    try:
+        get_library_service().delete_video(video_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     return {"status": "ok"}
 
 
-@app.get("/api/videos/{video_id}", response_model=VideoPayload)
-def get_video(video_id: str) -> VideoPayload:
+@app.get("/api/videos/{video_id}", response_model=VideoMeta)
+def get_video(video_id: str) -> VideoMeta:
     video = get_library_service().get_video(video_id)
     if video is None:
         raise HTTPException(status_code=404, detail="Видео не найдено.")
-    return VideoPayload.model_validate(video.model_dump())
+    return video
+
+
+@app.get("/api/collections", response_model=list[VideoCollection])
+def list_collections() -> list[VideoCollection]:
+    return get_library_service().repository.list_collections()
+
+
+@app.post("/api/collections", response_model=VideoCollection, status_code=201)
+def create_collection(request: CollectionRequest) -> VideoCollection:
+    return save_collection(request)
+
+
+@app.put("/api/collections/{collection_id}", response_model=VideoCollection)
+def update_collection(collection_id: int, request: CollectionRequest) -> VideoCollection:
+    return save_collection(request, collection_id)
+
+
+def save_collection(request: CollectionRequest, collection_id: int | None = None) -> VideoCollection:
+    try:
+        return get_library_service().repository.save_collection(
+            request.title, request.video_ids, collection_id,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except IntegrityError as exc:
+        raise HTTPException(status_code=422, detail="Некоторые видео отсутствуют в библиотеке.") from exc
 
 
 @app.get("/api/videos/{video_id}/summary", response_model=SummaryResponse)

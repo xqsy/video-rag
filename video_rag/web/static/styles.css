@@ -467,6 +467,16 @@ select {
   font-size: 16px;
 }
 
+.library-error {
+  color: #7a1111;
+  overflow-wrap: anywhere;
+}
+
+.grid-library > :has(.library-list) {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+}
+
 .library-meta,
 .library-path,
 .muted,
@@ -504,6 +514,10 @@ select {
   .grid-chat,
   .grid-library {
     grid-template-columns: 1fr;
+  }
+
+  .grid-library > :has(.library-list) {
+    grid-area: auto;
   }
 }
 
