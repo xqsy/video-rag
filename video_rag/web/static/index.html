@@ -59,7 +59,9 @@
               </div>
               <div class="video-frame">
                 <video id="video-player" controls preload="metadata"></video>
+                <div id="youtube-player" class="hidden"></div>
               </div>
+              <a id="youtube-link" class="hidden" target="_blank" rel="noopener noreferrer">Открыть на YouTube</a>
             </article>
 
             <article class="panel">
@@ -125,6 +127,17 @@
                   </label>
                 </div>
                 <button type="submit">Загрузить и проиндексировать</button>
+              </form>
+              <form id="youtube-form" class="stack-form">
+                <label>
+                  Ссылка YouTube
+                  <input id="youtube-url" type="url" required placeholder="https://www.youtube.com/watch?v=…" />
+                </label>
+                <label class="inline-choice">
+                  <input id="youtube-audio" type="checkbox" />
+                  Разрешено скачать оригинальную аудиодорожку этого видео
+                </label>
+                <button type="submit">Добавить по ссылке</button>
               </form>
             </article>
 

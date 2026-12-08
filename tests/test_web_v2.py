@@ -1,3 +1,4 @@
+from io import BytesIO
 from importlib import import_module
 from pathlib import Path
 import shutil
@@ -8,6 +9,7 @@ import pytest
 
 from video_rag.config import settings
 from video_rag.ingest.asr import TranscriptionResult, TranscriptionSegment
+from video_rag.ingest.youtube import YouTubeSource
 from video_rag.pipeline import VideoRAGPipeline
 from video_rag.retrieval.dense import DenseRetriever
 from video_rag.services import VideoLibraryService
@@ -134,3 +136,109 @@ def test_original_language_and_russian_chat_and_summary(library, wav_payload):
         summary = client.post(f"/api/videos/{video_id}/summary").json()
         assert "Маршрут идёт через мост." in summary["summary"]
         assert client.get(f"/api/videos/{video_id}/summary").json() == summary
+
+
+@pytest.mark.parametrize("automatic", [False, True])
+def test_youtube_import_uses_original_captions(library, monkeypatch, automatic):
+    client, service = library
+    requested = []
+    translated = [{"ext": "json3", "url": "https://example.test/ru?tlang=ru"}]
+    original = [{"ext": "json3", "url": "https://example.test/pl?lang=pl"}]
+    info = {
+        "title": "Most w Polsce",
+        "duration": 12,
+        "subtitles": {"ru": translated} if automatic else {"ru": translated, "pl": original},
+        "automatic_captions": {"ru": translated, "pl-orig": original} if automatic else {},
+        "language": "pl",
+    }
+
+    class FakeYoutubeDL:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            pass
+
+        def extract_info(self, url, download):
+            assert url == "https://www.youtube.com/watch?v=abcdefghijk" and not download
+            return info
+
+        def urlopen(self, url):
+            requested.append(url)
+            return BytesIO(
+                b'{"events":[{"tStartMs":1000,"dDurationMs":2000,'
+                b'"segs":[{"utf8":"Trasa prowadzi przez most."}]}]}'
+            )
+
+    monkeypatch.setattr(YouTubeSource, "_client", lambda self, **kwargs: FakeYoutubeDL())
+    added = client.post("/api/videos/youtube", json={"url": "https://youtu.be/abcdefghijk"})
+    assert added.status_code == 202
+    video_id = added.json()["video_id"]
+    assert added.json()["youtube_id"] == "abcdefghijk"
+    assert service.process_next_job()
+    video = client.get(f"/api/videos/{video_id}").json()
+    assert (video["status"], video["language"], video["title"]) == ("indexed", "pl", info["title"])
+    assert requested == [original[0]["url"]]
+    transcript = client.get(f"/api/videos/{video_id}/transcript/json").json()
+    assert transcript["segments"] == [
+        {"id": 0, "start": 1.0, "end": 3.0, "text": "Trasa prowadzi przez most."},
+    ]
+    assert not service.transcriber.languages
+    assert client.get(f"/api/videos/{video_id}/file").status_code == 404
+    assert client.get(f"/api/videos/{video_id}/jump/00:01").json()["seconds"] == 1
+    assert client.post(f"/api/videos/{video_id}/summary").status_code == 200
+
+
+def test_youtube_download_permission_original_audio_and_file_recovery(library, monkeypatch, wav_payload):
+    client, service = library
+    downloads = []
+    info = {"title": "Most", "formats": [
+        {"format_id": "pl", "acodec": "opus", "vcodec": "none", "language": "pl", "format_note": "(original)"},
+        {"format_id": "ru", "acodec": "opus", "vcodec": "none", "language": "ru", "format_note": "dubbed"},
+    ]}
+
+    class FakeYoutubeDL:
+        def __init__(self, options):
+            self.options = options
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            pass
+
+        def extract_info(self, url, download):
+            if url.endswith("lmnopqrstuv"):
+                raise RuntimeError("HTTP 429: Too Many Requests")
+            if download:
+                downloads.append(self.options["format"])
+                Path(self.prepare_filename(info)).write_bytes(wav_payload)
+            return info
+
+        def prepare_filename(self, data):
+            return self.options["outtmpl"].replace("%(ext)s", "wav")
+
+    monkeypatch.setattr(YouTubeSource, "_client", lambda self, **kwargs: FakeYoutubeDL(kwargs))
+    for suffix, permitted, status in (
+        ("abcdefghijk", False, "failed"),
+        ("abcdefghijk", True, "indexed"),
+        ("lmnopqrstuv", False, "failed"),
+    ):
+        added = client.post("/api/videos/youtube", json={
+            "url": f"https://youtu.be/{suffix}", "allow_audio_download": permitted,
+        }).json()
+        video_id = added["video_id"]
+        assert service.process_next_job()
+        video = client.get(f"/api/videos/{video_id}").json()
+        assert video["status"] == status
+    assert downloads == ["pl"]
+    assert "частоту" in video["error"]
+    assert client.post(f"/api/videos/{video_id}/original", files={
+        "file": ("original.wav", wav_payload),
+    }).status_code == 202
+    assert service.process_next_job()
+    assert client.get(f"/api/videos/{video_id}").json()["status"] == "indexed"
+    assert client.get(f"/api/videos/{video_id}").json()["youtube_id"] == "lmnopqrstuv"
+    assert client.post("/api/videos/youtube", json={
+        "url": "https://youtube.com.example.org/watch?v=abcdefghijk",
+    }).status_code == 422

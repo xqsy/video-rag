@@ -13,6 +13,7 @@ from video_rag.config import settings
 from video_rag.ingest.asr import ASRProfile, TranscriptionResult, WhisperTranscriber
 from video_rag.ingest.audio import extract_audio
 from video_rag.ingest.chunker import chunk_transcription
+from video_rag.ingest.youtube import YouTubeImportError, YouTubeSource
 from video_rag.retrieval.dense import DenseRetriever
 from video_rag.schemas import VideoMeta
 from video_rag.storage.sqlite import VideoLibraryRepository
@@ -25,11 +26,13 @@ class VideoLibraryService:
         repository: VideoLibraryRepository | None = None,
         retriever: DenseRetriever | None = None,
         transcriber: WhisperTranscriber | None = None,
+        youtube: YouTubeSource | None = None,
     ) -> None:
         settings.ensure_directories()
         self.repository = repository or VideoLibraryRepository()
         self.retriever = retriever or DenseRetriever()
         self.transcriber = transcriber or WhisperTranscriber()
+        self.youtube = youtube or YouTubeSource()
         self._job_lock = Lock()
 
     def save_batch(
@@ -69,6 +72,35 @@ class VideoLibraryService:
         except Exception:
             logger.exception("Could not index video {}", video.video_id)
         return True
+
+    def add_youtube(self, youtube_id: str, allow_audio_download: bool) -> VideoMeta:
+        video = VideoMeta(
+            video_id=uuid4().hex, source_path="", title=f"YouTube · {youtube_id}",
+            youtube_id=youtube_id, allow_audio_download=allow_audio_download,
+        )
+        self.repository.upsert_video(video)
+        return video
+
+    def attach_original(self, video_id: str, filename: str, stream: BinaryIO) -> VideoMeta:
+        with self._job_lock:
+            video = self.get_video(video_id)
+            if video is None or not video.youtube_id:
+                raise FileNotFoundError("Запись YouTube не найдена.")
+            if video.status in ("new", "processing"):
+                raise ValueError("Дождитесь окончания обработки видео.")
+            suffix = Path(filename).suffix or ".bin"
+            target = (settings.videos_dir / f"{video_id}-{uuid4().hex}{suffix}").resolve()
+            updated = video.model_copy(update={"source_path": str(target), "status": "new", "error": None})
+            try:
+                with target.open("xb") as destination:
+                    copyfileobj(stream, destination)
+                self.repository.upsert_video(updated)
+            except Exception:
+                self._safe_unlink(target)
+                raise
+            if video.source_path:
+                self._safe_unlink(Path(video.source_path))
+        return updated
 
     def queue_retry(self, video_id: str, profile: ASRProfile) -> VideoMeta:
         with self._job_lock:
@@ -114,14 +146,12 @@ class VideoLibraryService:
 
     def _process_video(self, video: VideoMeta, force: bool) -> VideoMeta:
         try:
-            audio_path = extract_audio(video.source_path, settings.audio_dir / f"{video.video_id}.wav")
-            transcription = self.transcriber.transcribe(
-                audio_path=audio_path,
-                video_id=video.video_id,
-                profile=video.profile,
-                language=video.requested_language,
-                force=force,
-            )
+            if video.youtube_id and not video.source_path:
+                info = self.youtube.metadata(video.youtube_id)
+                video = video.model_copy(update={"title": info.get("title") or video.title})
+                transcription = self._transcribe_youtube(video, info, force)
+            else:
+                transcription = self._transcribe_local(video, video.source_path, force)
             chunks = chunk_transcription(transcription)
             if not chunks:
                 raise ValueError("Речь не распознана. Проверьте звуковую дорожку и выбранный язык.")
@@ -141,6 +171,26 @@ class VideoLibraryService:
                 video.model_copy(update={"status": "failed", "error": str(exc)[-700:]})
             )
             raise
+
+    def _transcribe_local(self, video: VideoMeta, path: str | Path, force: bool) -> TranscriptionResult:
+        audio_path = extract_audio(path, settings.audio_dir / f"{video.video_id}.wav")
+        return self.transcriber.transcribe(
+            audio_path=audio_path, video_id=video.video_id, profile=video.profile,
+            language=video.requested_language, force=force,
+        )
+
+    def _transcribe_youtube(self, video: VideoMeta, info: dict, force: bool) -> TranscriptionResult:
+        transcription = self.youtube.transcript(video, info)
+        if transcription is not None:
+            path = settings.transcripts_dir / f"{video.video_id}__youtube__{video.profile}.json"
+            path.write_text(transcription.model_dump_json(indent=2), encoding="utf-8")
+            return transcription
+        if video.allow_audio_download:
+            with self.youtube.original_audio(video.youtube_id, info) as audio_path:
+                return self._transcribe_local(video, audio_path, force)
+        raise YouTubeImportError(
+            "Нет доступных субтитров на языке оригинала. Загрузите исходный аудио- или видеофайл."
+        )
 
     def reindex_video(self, video_id: str, profile: ASRProfile = "draft") -> VideoMeta:
         with self._job_lock:
@@ -175,7 +225,8 @@ class VideoLibraryService:
             if hasattr(self.retriever.store, "delete_video"):
                 self.retriever.store.delete_video(video_id)
             self.repository.delete_video(video_id)
-            self._safe_unlink(Path(video.source_path))
+            if video.source_path:
+                self._safe_unlink(Path(video.source_path))
             self._safe_unlink(settings.audio_dir / f"{video_id}.wav")
             for transcript_path in self._transcript_paths(video_id):
                 self._safe_unlink(transcript_path)
@@ -239,7 +290,7 @@ class VideoLibraryService:
             resolved = path.expanduser().resolve()
         except FileNotFoundError:
             return
-        if not resolved.exists():
+        if not resolved.is_file():
             return
         if settings.data_dir.resolve() not in resolved.parents:
             return

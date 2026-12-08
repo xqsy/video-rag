@@ -15,6 +15,8 @@ class VideoMeta(BaseModel):
     requested_language: str | None = None
     profile: Literal["draft", "final"] = "draft"
     error: str | None = None
+    youtube_id: str | None = None
+    allow_audio_download: bool = False
 
 
 class VideoCollection(BaseModel):

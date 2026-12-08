@@ -189,6 +189,8 @@ class VideoLibraryRepository:
                 ("requested_language", "TEXT"),
                 ("profile", "TEXT NOT NULL DEFAULT 'draft'"),
                 ("error", "TEXT"),
+                ("youtube_id", "TEXT"),
+                ("allow_audio_download", "INTEGER NOT NULL DEFAULT 0"),
             ):
                 if name not in columns:
                     connection.execute(f"ALTER TABLE videos ADD COLUMN {name} {definition}")

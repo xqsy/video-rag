@@ -17,6 +17,7 @@ from loguru import logger
 
 from video_rag.generation.citations import parse_timecode
 from video_rag.ingest.asr import ASRProfile
+from video_rag.ingest.youtube import parse_youtube_id
 from video_rag.pipeline import VideoRAGPipeline
 from video_rag.schemas import VideoCollection, VideoMeta
 from video_rag.services import VideoLibraryService
@@ -82,6 +83,11 @@ class CollectionRequest(BaseModel):
 
     title: str = Field(min_length=1, max_length=160)
     video_ids: list[str] = Field(default_factory=list)
+
+
+class YouTubeRequest(BaseModel):
+    url: str = Field(min_length=1, max_length=2048)
+    allow_audio_download: bool = False
 
 
 class AnswerPayload(BaseModel):
@@ -165,6 +171,27 @@ def reindex_video(video_id: str, request: ReindexRequest) -> VideoMeta:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Не удалось переиндексировать видео: {exc}") from exc
+
+
+@app.post("/api/videos/youtube", response_model=VideoMeta, status_code=202)
+def add_youtube(request: YouTubeRequest) -> VideoMeta:
+    try:
+        video_id = parse_youtube_id(request.url)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail="Введите ссылку на отдельный ролик YouTube.") from exc
+    return get_library_service().add_youtube(video_id, request.allow_audio_download)
+
+
+@app.post("/api/videos/{video_id}/original", response_model=VideoMeta, status_code=202)
+def attach_original(video_id: str, file: UploadFile = File(...)) -> VideoMeta:
+    if file.size == 0:
+        raise HTTPException(status_code=400, detail="Файл пустой.")
+    try:
+        return get_library_service().attach_original(video_id, file.filename or "video.bin", file.file)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 @app.post("/api/videos/{video_id}/retry", response_model=VideoMeta, status_code=202)
@@ -294,10 +321,10 @@ def stream_video(video_id: str) -> FileResponse:
     if video is None:
         raise HTTPException(status_code=404, detail="Видео не найдено.")
     source = Path(video.source_path)
-    if not source.exists():
+    if not video.source_path or not source.is_file():
         raise HTTPException(status_code=404, detail="Файл видео не найден на диске.")
     media_type = guess_type(str(source))[0] or "application/octet-stream"
-    return FileResponse(source, media_type=media_type, filename=source.name)
+    return FileResponse(source, media_type=media_type, filename=source.name, content_disposition_type="inline")
 
 
 @app.get("/api/videos/{video_id}/jump/{timecode}")
