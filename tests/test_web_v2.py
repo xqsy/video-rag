@@ -68,6 +68,8 @@ def library(tmp_path, monkeypatch):
         monkeypatch.setattr(settings, f"{name}_dir", tmp_path / name)
     monkeypatch.setattr(settings, "data_dir", tmp_path)
     monkeypatch.setattr(settings, "sqlite_path", tmp_path / "library.db")
+    monkeypatch.setattr(settings, "openrouter_vision_model", None)
+    monkeypatch.setattr(settings, "auto_topic_collections", False)
     service = VideoLibraryService(
         retriever=DenseRetriever(embedder=FixtureEmbedder()), transcriber=FixtureTranscriber(),
     )
@@ -433,3 +435,30 @@ def test_compare_each_selected_video_and_validate_source_labels(library, wav_pay
     assert "ограничение высоты не указано" in limited["answer_text"]
     assert [item["video_id"] for item in limited["sources"]] == [first]
     assert third not in {item["video_id"] for item in limited["sources"]}
+
+
+def test_thematic_group_uses_summary_and_can_assign_automatically(library, wav_payload, monkeypatch):
+    client, service = library
+    names = ("Мост.wav", "Объезд.wav")
+    calls = []
+
+    def determine_topic(messages, temperature, max_tokens):
+        calls.append(messages[-1]["content"])
+        return "Маршруты" if len(calls) == 1 else "маршруты"
+
+    monkeypatch.setattr(service.topic_model, "generate", determine_topic)
+    items = client.post("/api/videos/batch", files=[("files", (name, wav_payload)) for name in names]).json()
+    first, second = [item["video_id"] for item in items]
+    assert service.process_next_job()
+    assert client.post(f"/api/videos/{first}/summary").status_code == 200
+    group = client.post(f"/api/videos/{first}/topic").json()
+    assert "Trasa prowadzi przez most." in calls[0] and "Маршрут идёт через мост." in calls[0]
+    assert group["thematic"] and group["video_ids"] == [first]
+    assert client.post(f"/api/videos/{first}/topic").json() == group
+    assert len(calls) == 1
+    monkeypatch.setattr(settings, "auto_topic_collections", True)
+    assert service.process_next_job()
+    assert "Существующие темы: Маршруты" in calls[1]
+    [updated] = client.get("/api/collections").json()
+    assert updated["collection_id"] == group["collection_id"]
+    assert updated["title"] == "Маршруты" and updated["video_ids"] == [first, second]

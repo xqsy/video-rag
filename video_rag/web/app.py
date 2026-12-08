@@ -258,6 +258,18 @@ def list_collections() -> list[VideoCollection]:
     return get_library_service().repository.list_collections()
 
 
+@app.post("/api/videos/{video_id}/topic", response_model=VideoCollection)
+def categorize_video(video_id: str) -> VideoCollection:
+    try:
+        return get_library_service().assign_topic(video_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Не удалось определить тему: {exc}") from exc
+
+
 @app.post("/api/collections", response_model=VideoCollection, status_code=201)
 def create_collection(request: CollectionRequest) -> VideoCollection:
     return save_collection(request)

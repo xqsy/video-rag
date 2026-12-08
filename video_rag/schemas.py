@@ -24,6 +24,7 @@ class VideoCollection(BaseModel):
     collection_id: int
     title: str
     video_ids: list[str] = Field(default_factory=list)
+    thematic: bool = False
 
 
 class Chunk(BaseModel):

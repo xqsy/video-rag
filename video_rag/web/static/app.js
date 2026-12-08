@@ -662,6 +662,7 @@ function renderLibrary() {
     const openChatButton = fragment.querySelector(".open-chat-button");
     const reindexProfile = fragment.querySelector(".reindex-profile");
     const reindexButton = fragment.querySelector(".reindex-button");
+    const topicButton = fragment.querySelector(".topic-button");
     const deleteButton = fragment.querySelector(".delete-button");
     const downloadJson = fragment.querySelector(".download-json");
     const downloadSrt = fragment.querySelector(".download-srt");
@@ -676,6 +677,12 @@ function renderLibrary() {
     reindexButton.disabled = ["new", "processing"].includes(video.status);
     reindexButton.textContent = video.status === "failed" ? "Повторить обработку" : "Переиндексировать";
     deleteButton.disabled = video.status === "processing";
+    topicButton.classList.toggle("hidden", video.status !== "indexed");
+    const topic = state.collections.find((item) => item.thematic && item.video_ids.includes(video.video_id));
+    if (topic) {
+      meta.textContent += ` · ${topic.title}`;
+      topicButton.classList.add("hidden");
+    }
     openChatButton.disabled = video.status !== "indexed" && !video.youtube_id;
     if (video.youtube_id && video.status === "failed") {
       const original = document.createElement("button");
@@ -708,6 +715,22 @@ function renderLibrary() {
         setStatus(error.message, true);
       } finally {
         setBusy(reindexButton, false);
+      }
+    });
+
+    topicButton.addEventListener("click", async () => {
+      setBusy(topicButton, true);
+      try {
+        setStatus("Определяю тему видео…");
+        const collection = await apiJson(`/api/videos/${encodeURIComponent(video.video_id)}/topic`, {
+          method: "POST",
+        });
+        await refreshVideos();
+        setStatus(`Тематическая подборка: ${collection.title}`);
+      } catch (error) {
+        setStatus(error.message, true);
+      } finally {
+        setBusy(topicButton, false);
       }
     });
 

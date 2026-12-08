@@ -11,13 +11,15 @@ from uuid import uuid4
 from loguru import logger
 
 from video_rag.config import settings
+from video_rag.generation.llm import OpenRouterLLM
+from video_rag.generation.topics import classify_topic
 from video_rag.ingest.asr import ASRProfile, TranscriptionResult, WhisperTranscriber
 from video_rag.ingest.audio import extract_audio
 from video_rag.ingest.chunker import chunk_transcription
 from video_rag.ingest.frames import KeyFrameExtractor
 from video_rag.ingest.youtube import YouTubeImportError, YouTubeSource
 from video_rag.retrieval.dense import DenseRetriever
-from video_rag.schemas import VideoMeta
+from video_rag.schemas import VideoCollection, VideoMeta
 from video_rag.storage.sqlite import VideoLibraryRepository
 from video_rag.utils import ensure_parent_dir, slugify
 
@@ -37,7 +39,9 @@ class VideoLibraryService:
         self.transcriber = transcriber or WhisperTranscriber()
         self.youtube = youtube or YouTubeSource()
         self.frame_extractor = frame_extractor or KeyFrameExtractor()
+        self.topic_model = OpenRouterLLM()
         self._job_lock = Lock()
+        self._topic_lock = Lock()
 
     def save_batch(
         self,
@@ -183,12 +187,17 @@ class VideoLibraryService:
                 "visual_error": visual_error,
             })
             self.repository.upsert_video(indexed_meta)
-            return indexed_meta
         except Exception as exc:
             self.repository.upsert_video(
                 video.model_copy(update={"status": "failed", "error": str(exc)[-700:]})
             )
             raise
+        if settings.auto_topic_collections:
+            try:
+                self.assign_topic(video.video_id)
+            except Exception:
+                logger.exception("Could not classify video {}", video.video_id)
+        return indexed_meta
 
     def _transcribe_local(self, video: VideoMeta, path: str | Path, force: bool) -> TranscriptionResult:
         audio_path = extract_audio(path, settings.audio_dir / f"{video.video_id}.wav")
@@ -240,6 +249,26 @@ class VideoLibraryService:
         if any(video_id not in videos for video_id in video_ids):
             raise LookupError("Некоторые выбранные видео отсутствуют в библиотеке.")
         return [videos[video_id] for video_id in dict.fromkeys(video_ids)]
+
+    def assign_topic(self, video_id: str) -> VideoCollection:
+        with self._topic_lock:
+            video = self.get_video(video_id)
+            if video is None:
+                raise LookupError("Видео не найдено.")
+            if video.status != "indexed":
+                raise ValueError("Видео ещё не проиндексировано.")
+            collections = [item for item in self.repository.list_collections() if item.thematic]
+            for item in collections:
+                if video_id in item.video_ids:
+                    return item
+            transcript = self.load_transcript(video_id)
+            if transcript is None:
+                raise ValueError("Транскрипт видео отсутствует.")
+            topic = classify_topic(
+                self.topic_model, video.title, transcript, self.get_summary(video_id),
+                [item.title for item in collections],
+            )
+            return self.repository.assign_topic(video_id, topic)
 
     def get_video(self, video_id: str) -> VideoMeta | None:
         return self.repository.get_video(video_id)

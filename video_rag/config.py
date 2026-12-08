@@ -27,6 +27,7 @@ class Settings(BaseSettings):
     openrouter_model: str = "deepseek/deepseek-v4-flash" # nvidia/nemotron-3-nano-30b-a3b:free
     openrouter_vision_model: str | None = None
     key_frames_max_per_video: int = Field(default=8, ge=0, le=50)
+    auto_topic_collections: bool = False
     request_timeout_seconds: float = 60.0
     answer_max_tokens: int = 1200
     summary_chunk_max_tokens: int = 1800

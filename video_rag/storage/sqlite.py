@@ -88,7 +88,7 @@ class VideoLibraryRepository:
         with self._connect() as connection:
             rows = connection.execute(
                 """
-                SELECT c.collection_id, c.title, m.video_id
+                SELECT c.collection_id, c.title, c.thematic, m.video_id
                 FROM collections c LEFT JOIN collection_videos m USING (collection_id)
                 ORDER BY c.collection_id, m.position
                 """
@@ -97,7 +97,9 @@ class VideoLibraryRepository:
         for row in rows:
             collection = collections.setdefault(
                 row["collection_id"],
-                VideoCollection(collection_id=row["collection_id"], title=row["title"]),
+                VideoCollection(
+                    collection_id=row["collection_id"], title=row["title"], thematic=row["thematic"],
+                ),
             )
             if row["video_id"] is not None:
                 collection.video_ids.append(row["video_id"])
@@ -113,22 +115,58 @@ class VideoLibraryRepository:
         self, connection: sqlite3.Connection, title: str, video_ids: list[str],
         collection_id: int | None = None,
     ) -> VideoCollection:
+        thematic = False
         if collection_id is None:
             collection_id = connection.execute(
                 "INSERT INTO collections (title) VALUES (?)", (title,)
             ).lastrowid
         else:
-            result = connection.execute(
-                "UPDATE collections SET title = ? WHERE collection_id = ?", (title, collection_id)
-            )
-            if not result.rowcount:
+            row = connection.execute(
+                "UPDATE collections SET title = ? WHERE collection_id = ? RETURNING thematic",
+                (title, collection_id),
+            ).fetchone()
+            if row is None:
                 raise LookupError("Подборка не найдена.")
+            thematic = bool(row["thematic"])
             connection.execute("DELETE FROM collection_videos WHERE collection_id = ?", (collection_id,))
         connection.executemany(
             "INSERT INTO collection_videos (collection_id, video_id, position) VALUES (?, ?, ?)",
             [(collection_id, video_id, position) for position, video_id in enumerate(video_ids)],
         )
-        return VideoCollection(collection_id=collection_id, title=title, video_ids=video_ids)
+        return VideoCollection(
+            collection_id=collection_id, title=title, video_ids=video_ids,
+            thematic=thematic,
+        )
+
+    def assign_topic(self, video_id: str, title: str) -> VideoCollection:
+        with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            rows = connection.execute(
+                """
+                SELECT c.collection_id, c.title, m.video_id, m.position
+                FROM collections c LEFT JOIN collection_videos m USING (collection_id)
+                WHERE c.thematic = 1 ORDER BY c.collection_id, m.position
+                """,
+            ).fetchall()
+            target = next((row for row in rows if row["video_id"] == video_id), None)
+            if target is None:
+                target = next((row for row in rows if row["title"].casefold() == title.casefold()), None)
+            if target is None:
+                collection_id = connection.execute(
+                    "INSERT INTO collections (title, thematic) VALUES (?, 1)", (title,),
+                ).lastrowid
+            else:
+                collection_id, title = target["collection_id"], target["title"]
+            members = [row for row in rows if row["collection_id"] == collection_id and row["video_id"]]
+            video_ids = [row["video_id"] for row in members]
+            if video_id not in video_ids:
+                position = members[-1]["position"] + 1 if members else 0
+                connection.execute(
+                    "INSERT INTO collection_videos (collection_id, video_id, position) VALUES (?, ?, ?)",
+                    (collection_id, video_id, position),
+                )
+                video_ids.append(video_id)
+            return VideoCollection(collection_id=collection_id, title=title, video_ids=video_ids, thematic=True)
 
     def save_summary(self, video_id: str, content: str) -> None:
         with self._connect() as connection:
@@ -236,10 +274,14 @@ class VideoLibraryRepository:
                 """
                 CREATE TABLE IF NOT EXISTS collections (
                     collection_id INTEGER PRIMARY KEY,
-                    title TEXT NOT NULL
+                    title TEXT NOT NULL,
+                    thematic INTEGER NOT NULL DEFAULT 0
                 )
                 """
             )
+            collection_columns = {row["name"] for row in connection.execute("PRAGMA table_info(collections)")}
+            if "thematic" not in collection_columns:
+                connection.execute("ALTER TABLE collections ADD COLUMN thematic INTEGER NOT NULL DEFAULT 0")
             connection.execute(
                 """
                 CREATE TABLE IF NOT EXISTS collection_videos (
