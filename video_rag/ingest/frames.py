@@ -1,10 +1,10 @@
 from __future__ import annotations
 
+import re
+import subprocess
 from collections.abc import Sequence
 from math import ceil
 from pathlib import Path
-import re
-import subprocess
 from uuid import uuid4
 
 from loguru import logger
@@ -14,7 +14,6 @@ from video_rag.generation.llm import OpenRouterLLM
 from video_rag.generation.vision import describe_frame_messages
 from video_rag.ingest.asr import TranscriptionResult, TranscriptionSegment
 from video_rag.schemas import Chunk, FrameReference, KeyFrame, VideoMeta
-
 
 VISUAL_CUE = re.compile(
     r"\b(?:посмотр(?:и|ите)|покаж\w*|показыва\w*|на (?:эт\w+ )?(?:карт[еуы]|слайд\w*|экран\w*|"
@@ -28,9 +27,27 @@ VISUAL_CUE = re.compile(
 def extract_frame(source: Path, seconds: float, target: Path) -> bool:
     target.parent.mkdir(parents=True, exist_ok=True)
     command = [
-        "ffmpeg", "-nostdin", "-loglevel", "error", "-ss", f"{seconds:.3f}",
-        "-i", str(source), "-map", "0:V:0", "-an", "-frames:v", "1",
-        "-vf", "scale=min(1024\\,iw):-2", "-threads", "1", "-q:v", "3", "-y", str(target),
+        "ffmpeg",
+        "-nostdin",
+        "-loglevel",
+        "error",
+        "-ss",
+        f"{seconds:.3f}",
+        "-i",
+        str(source),
+        "-map",
+        "0:V:0",
+        "-an",
+        "-frames:v",
+        "1",
+        "-vf",
+        "scale=min(1024\\,iw):-2",
+        "-threads",
+        "1",
+        "-q:v",
+        "3",
+        "-y",
+        str(target),
     ]
     try:
         result = subprocess.run(command, capture_output=True, check=False, timeout=30)
@@ -43,7 +60,10 @@ def extract_frame(source: Path, seconds: float, target: Path) -> bool:
 
 
 def sample_chat_frames(
-    video: VideoMeta, anchor: float, sequence: bool, prefer_after: bool = False,
+    video: VideoMeta,
+    anchor: float,
+    sequence: bool,
+    prefer_after: bool = False,
 ) -> list[tuple[FrameReference, Path]]:
     if not video.source_path:
         return []
@@ -59,12 +79,16 @@ def sample_chat_frames(
             if not extract_frame(Path(video.source_path), seconds, temporary):
                 continue
             temporary.replace(path)
-        samples.append((FrameReference(frame_id=frame_id, video_id=video.video_id, seconds=seconds), path))
+        samples.append(
+            (FrameReference(frame_id=frame_id, video_id=video.video_id, seconds=seconds), path)
+        )
     return samples
 
 
 def _candidate_frames(
-    transcript: TranscriptionResult, chunks: Sequence[Chunk], limit: int,
+    transcript: TranscriptionResult,
+    chunks: Sequence[Chunk],
+    limit: int,
 ) -> list[tuple[float, TranscriptionSegment, Chunk]]:
     if limit == 0:
         return []
@@ -77,7 +101,9 @@ def _candidate_frames(
             continue
         containing = [chunk for chunk in chunks if chunk.start <= seconds <= chunk.end]
         if containing:
-            closest = min(containing, key=lambda chunk: abs((chunk.start + chunk.end) / 2 - seconds))
+            closest = min(
+                containing, key=lambda chunk: abs((chunk.start + chunk.end) / 2 - seconds)
+            )
             candidates.append((seconds, segment, closest))
     stride = max(1, ceil(len(candidates) / limit))
     return candidates[::stride]
@@ -88,30 +114,49 @@ class KeyFrameExtractor:
         self.llm = llm or OpenRouterLLM()
 
     def extract(
-        self, video: VideoMeta, transcript: TranscriptionResult, chunks: Sequence[Chunk],
+        self,
+        video: VideoMeta,
+        transcript: TranscriptionResult,
+        chunks: Sequence[Chunk],
     ) -> tuple[list[KeyFrame], str | None]:
         if not video.source_path:
             return [], None
         model = settings.openrouter_vision_model
         visual_error = None
         frames = []
-        for seconds, segment, chunk in _candidate_frames(transcript, chunks, settings.key_frames_max_per_video):
+        for seconds, segment, chunk in _candidate_frames(
+            transcript, chunks, settings.key_frames_max_per_video
+        ):
             frame_id = f"{round(seconds * 1000):012d}"
-            path = (settings.frames_dir / video.video_id / f"{frame_id}-{uuid4().hex}.jpg").resolve()
+            path = (
+                settings.frames_dir / video.video_id / f"{frame_id}-{uuid4().hex}.jpg"
+            ).resolve()
             if not extract_frame(Path(video.source_path), seconds, path):
                 continue
             description = ""
             if model and not visual_error:
                 try:
                     description = self.llm.generate(
-                        describe_frame_messages(path), model=model, max_tokens=260,
+                        describe_frame_messages(path),
+                        model=model,
+                        max_tokens=260,
                     )
                 except Exception:
                     logger.exception("Could not describe frame {}", frame_id)
-                    visual_error = "Не удалось получить описания кадров. Проверьте модель и лимиты OpenRouter."
-            frames.append(KeyFrame(
-                frame_id=frame_id, video_id=video.video_id, seconds=seconds, path=str(path),
-                chunk_id=chunk.chunk_id, chunk_start=chunk.start, chunk_end=chunk.end,
-                excerpt=segment.text, description=description,
-            ))
+                    visual_error = (
+                        "Не удалось получить описания кадров. Проверьте модель и лимиты OpenRouter."
+                    )
+            frames.append(
+                KeyFrame(
+                    frame_id=frame_id,
+                    video_id=video.video_id,
+                    seconds=seconds,
+                    path=str(path),
+                    chunk_id=chunk.chunk_id,
+                    chunk_start=chunk.start,
+                    chunk_end=chunk.end,
+                    excerpt=segment.text,
+                    description=description,
+                )
+            )
         return frames, visual_error

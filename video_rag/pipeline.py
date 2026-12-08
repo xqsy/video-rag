@@ -31,7 +31,7 @@ from video_rag.generation.vision import (
 )
 from video_rag.ingest.frames import sample_chat_frames
 from video_rag.retrieval.dense import DenseRetriever
-from video_rag.schemas import Answer, Chunk, FrameReference, FrameResult, RetrievalResult, VideoMeta, VideoSource
+from video_rag.schemas import Answer, Chunk, FrameReference, FrameResult, KeyFrame, RetrievalResult, VideoMeta, VideoSource
 from video_rag.services import VideoLibraryService
 
 
@@ -342,7 +342,11 @@ class VideoRAGPipeline:
             return normalize_summary_structure("")
 
         groups = self._group_chunks(chunks, group_size=settings.summary_group_size)
-        partial_summaries = [self._summarize_chunk_group(group) for group in groups]
+        frames = self.library.repository.list_frames(video_id) if self.library else []
+        partial_summaries = [
+            self._summarize_chunk_group(group, frames)
+            for group in groups
+        ]
         if len(partial_summaries) == 1:
             return normalize_summary_structure(partial_summaries[0])
         reduce_messages = self._build_reduce_summary_messages(partial_summaries)
@@ -359,8 +363,15 @@ class VideoRAGPipeline:
             raise RuntimeError("Retriever store does not support listing chunks for summary generation.")
         return list(store.list_chunks(video_id))
 
-    def _summarize_chunk_group(self, chunks: Sequence[Chunk]) -> str:
+    def _summarize_chunk_group(self, chunks: Sequence[Chunk], frames: Sequence[KeyFrame]) -> str:
         context = self._render_chunk_context(chunks)
+        chunk_ids = {chunk.chunk_id for chunk in chunks}
+        visual_moments = "\n".join(
+            f"[{format_timestamp(frame.seconds)}] {frame.description or frame.excerpt}"
+            for frame in frames if frame.chunk_id in chunk_ids
+        )
+        if visual_moments:
+            context += f"\n\nЭпизоды с иллюстрациями для таймлайна:\n{visual_moments}"
         messages = self._build_summary_messages(context=context)
         return normalize_summary_structure(
             self.llm.generate(

@@ -1,12 +1,12 @@
-from io import BytesIO
-from importlib import import_module
-from pathlib import Path
 import shutil
 import subprocess
 import wave
+from importlib import import_module
+from io import BytesIO
+from pathlib import Path
 
-from fastapi.testclient import TestClient
 import pytest
+from fastapi.testclient import TestClient
 
 from video_rag.config import settings
 from video_rag.ingest.asr import TranscriptionResult, TranscriptionSegment
@@ -15,6 +15,7 @@ from video_rag.pipeline import VideoRAGPipeline
 from video_rag.retrieval.dense import DenseRetriever
 from video_rag.services import VideoLibraryService
 from video_rag.storage.sqlite import VideoLibraryRepository
+
 web = import_module("video_rag.web.app")
 
 
@@ -30,14 +31,20 @@ class FixtureTranscriber:
             self.fail_once.remove(video_id)
             raise RuntimeError("Временная ошибка распознавания")
         result = TranscriptionResult(
-            video_id=video_id, source_path=str(audio_path), audio_path=str(audio_path),
-            model_name="fixture", profile=profile, language=language or "pl",
-            duration_seconds=4, segments=[
+            video_id=video_id,
+            source_path=str(audio_path),
+            audio_path=str(audio_path),
+            model_name="fixture",
+            profile=profile,
+            language=language or "pl",
+            duration_seconds=4,
+            segments=[
                 TranscriptionSegment(id=0, start=1, end=3, text=self.text),
             ],
         )
         (settings.transcripts_dir / f"{video_id}__fixture__{profile}.json").write_text(
-            result.model_dump_json(), encoding="utf-8",
+            result.model_dump_json(),
+            encoding="utf-8",
         )
         return result
 
@@ -71,11 +78,14 @@ def library(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "openrouter_vision_model", None)
     monkeypatch.setattr(settings, "auto_topic_collections", False)
     service = VideoLibraryService(
-        retriever=DenseRetriever(embedder=FixtureEmbedder()), transcriber=FixtureTranscriber(),
+        retriever=DenseRetriever(embedder=FixtureEmbedder()),
+        transcriber=FixtureTranscriber(),
     )
     monkeypatch.setattr(web, "get_library_service", lambda: service)
     monkeypatch.setattr(
-        web, "get_pipeline", lambda: VideoRAGPipeline(retriever=service.retriever, llm=FixtureLLM()),
+        web,
+        "get_pipeline",
+        lambda: VideoRAGPipeline(retriever=service.retriever, llm=FixtureLLM()),
     )
     return TestClient(web.app), service
 
@@ -96,12 +106,33 @@ def map_payload(tmp_path):
     if not shutil.which("ffmpeg"):
         pytest.skip("FFmpeg is required for media integration tests")
     path = tmp_path / "map.mp4"
-    subprocess.run([
-        "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=c=white:s=320x180:r=10:d=8",
-        "-f", "lavfi", "-i", "anullsrc=r=16000:cl=mono", "-t", "8", "-vf",
-        "drawbox=x=12:y=75:w=296:h=30:color=red:t=fill", "-c:v", "libx264",
-        "-pix_fmt", "yuv420p", "-c:a", "aac", str(path),
-    ], check=True)
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=white:s=320x180:r=10:d=8",
+            "-f",
+            "lavfi",
+            "-i",
+            "anullsrc=r=16000:cl=mono",
+            "-t",
+            "8",
+            "-vf",
+            "drawbox=x=12:y=75:w=296:h=30:color=red:t=fill",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            str(path),
+        ],
+        check=True,
+    )
     return path.read_bytes()
 
 
@@ -115,18 +146,22 @@ def test_batch_retry_and_collection_persist(library, wav_payload):
     service.transcriber.fail_once.add(failed_id)
     assert [service.process_next_job() for _ in range(4)] == [True, True, True, False]
     statuses = {video["video_id"]: video["status"] for video in client.get("/api/videos").json()}
-    assert statuses == dict(zip(video_ids, ["indexed", "failed", "indexed"]))
+    assert statuses == dict(zip(video_ids, ["indexed", "failed", "indexed"], strict=False))
 
     original = client.get("/api/collections").json()[0]
     assert original["video_ids"] == video_ids
-    assert client.post(f"/api/videos/{failed_id}/retry", json={"profile": "final"}).status_code == 202
+    assert (
+        client.post(f"/api/videos/{failed_id}/retry", json={"profile": "final"}).status_code == 202
+    )
     assert service.process_next_job()
     assert client.get(f"/api/videos/{failed_id}").json()["status"] == "indexed"
     assert client.get("/api/collections").json() == [original]
 
     separate = client.post("/api/videos/batch", files=[files[0]]).json()[0]["video_id"]
     assert client.get("/api/collections").json() == [original]
-    manual = client.post("/api/collections", json={"title": "Ручная", "video_ids": [video_ids[0], separate]})
+    manual = client.post(
+        "/api/collections", json={"title": "Ручная", "video_ids": [video_ids[0], separate]}
+    )
     assert manual.status_code == 201
     collection_id = manual.json()["collection_id"]
     updated = client.put(
@@ -148,9 +183,13 @@ def test_original_language_and_russian_chat_and_summary(library, wav_payload):
         transcript = client.get(f"/api/videos/{video_id}/transcript/json").json()
         assert transcript["language"] == "pl"
         assert transcript["segments"][0]["text"] == "Trasa prowadzi przez most."
-        answer = client.post("/api/chat/answer", json={
-            "video_id": video_id, "question": "Где проходит маршрут?",
-        }).json()
+        answer = client.post(
+            "/api/chat/answer",
+            json={
+                "video_id": video_id,
+                "question": "Где проходит маршрут?",
+            },
+        ).json()
         assert answer["citations"] == ["00:01"]
         assert answer["answer_text"] == "Маршрут идёт через мост [00:01]."
         summary = client.post(f"/api/videos/{video_id}/summary").json()
@@ -209,13 +248,30 @@ def test_youtube_import_uses_original_captions(library, monkeypatch, automatic):
     assert client.post(f"/api/videos/{video_id}/summary").status_code == 200
 
 
-def test_youtube_download_permission_original_audio_and_file_recovery(library, monkeypatch, wav_payload):
+def test_youtube_download_permission_original_audio_and_file_recovery(
+    library, monkeypatch, wav_payload
+):
     client, service = library
     downloads = []
-    info = {"title": "Most", "formats": [
-        {"format_id": "pl", "acodec": "opus", "vcodec": "none", "language": "pl", "format_note": "(original)"},
-        {"format_id": "ru", "acodec": "opus", "vcodec": "none", "language": "ru", "format_note": "dubbed"},
-    ]}
+    info = {
+        "title": "Most",
+        "formats": [
+            {
+                "format_id": "pl",
+                "acodec": "opus",
+                "vcodec": "none",
+                "language": "pl",
+                "format_note": "(original)",
+            },
+            {
+                "format_id": "ru",
+                "acodec": "opus",
+                "vcodec": "none",
+                "language": "ru",
+                "format_note": "dubbed",
+            },
+        ],
+    }
 
     class FakeYoutubeDL:
         def __init__(self, options):
@@ -244,24 +300,40 @@ def test_youtube_download_permission_original_audio_and_file_recovery(library, m
         ("abcdefghijk", True, "indexed"),
         ("lmnopqrstuv", False, "failed"),
     ):
-        added = client.post("/api/videos/youtube", json={
-            "url": f"https://youtu.be/{suffix}", "allow_audio_download": permitted,
-        }).json()
+        added = client.post(
+            "/api/videos/youtube",
+            json={
+                "url": f"https://youtu.be/{suffix}",
+                "allow_audio_download": permitted,
+            },
+        ).json()
         video_id = added["video_id"]
         assert service.process_next_job()
         video = client.get(f"/api/videos/{video_id}").json()
         assert video["status"] == status
     assert downloads == ["pl"]
     assert "частоту" in video["error"]
-    assert client.post(f"/api/videos/{video_id}/original", files={
-        "file": ("original.wav", wav_payload),
-    }).status_code == 202
+    assert (
+        client.post(
+            f"/api/videos/{video_id}/original",
+            files={
+                "file": ("original.wav", wav_payload),
+            },
+        ).status_code
+        == 202
+    )
     assert service.process_next_job()
     assert client.get(f"/api/videos/{video_id}").json()["status"] == "indexed"
     assert client.get(f"/api/videos/{video_id}").json()["youtube_id"] == "lmnopqrstuv"
-    assert client.post("/api/videos/youtube", json={
-        "url": "https://youtube.com.example.org/watch?v=abcdefghijk",
-    }).status_code == 422
+    assert (
+        client.post(
+            "/api/videos/youtube",
+            json={
+                "url": "https://youtube.com.example.org/watch?v=abcdefghijk",
+            },
+        ).status_code
+        == 422
+    )
 
 
 def test_frame_description_is_searchable_and_replaced(library, map_payload, monkeypatch):
@@ -314,9 +386,12 @@ def test_vision_error_keeps_speech_and_key_frame(library, map_payload, monkeypat
         raise RuntimeError("429")
 
     monkeypatch.setattr(service.frame_extractor.llm, "generate", fail)
-    video_id = client.post("/api/videos/batch", files=[
-        ("files", ("map.mp4", map_payload)),
-    ]).json()[0]["video_id"]
+    video_id = client.post(
+        "/api/videos/batch",
+        files=[
+            ("files", ("map.mp4", map_payload)),
+        ],
+    ).json()[0]["video_id"]
     assert service.process_next_job()
     video = client.get(f"/api/videos/{video_id}").json()
     assert video["status"] == "indexed" and video["visual_error"]
@@ -329,7 +404,9 @@ def test_visual_chat_routes_speech_images_and_follow_up(library, map_payload, mo
     service.transcriber.text = "Посмотрите на карту."
     # Build a key frame locally before enabling the model for chat.
     monkeypatch.setattr(settings, "openrouter_vision_model", None)
-    video_id = client.post("/api/videos/batch", files=[("files", ("map.mp4", map_payload))]).json()[0]["video_id"]
+    video_id = client.post("/api/videos/batch", files=[("files", ("map.mp4", map_payload))]).json()[
+        0
+    ]["video_id"]
     assert service.process_next_job()
     monkeypatch.setattr(settings, "openrouter_vision_model", "fixture-vision")
     sent = []
@@ -342,7 +419,9 @@ def test_visual_chat_routes_speech_images_and_follow_up(library, map_payload, mo
                 images = [item for item in prompt if item["type"] == "image_url"]
                 assert "Посмотрите на карту." in prompt[0]["text"] or len(images) == 3
                 if len(images) == 3:
-                    return "На кадрах остаётся красная линия. Дальнейший маршрут не показан [00:01]."
+                    return (
+                        "На кадрах остаётся красная линия. Дальнейший маршрут не показан [00:01]."
+                    )
                 return "Видна красная линия [00:01]. Название прочесть нельзя."
             if "после этого" in prompt:
                 return "[[СЕРИЯ]]"
@@ -354,9 +433,14 @@ def test_visual_chat_routes_speech_images_and_follow_up(library, map_payload, mo
     monkeypatch.setattr(web, "get_pipeline", lambda: pipeline)
 
     def ask(question, history=None):
-        response = client.post("/api/chat/answer", json={
-            "video_id": video_id, "question": question, "history": history or [],
-        })
+        response = client.post(
+            "/api/chat/answer",
+            json={
+                "video_id": video_id,
+                "question": question,
+                "history": history or [],
+            },
+        )
         assert response.status_code == 200
         return response.json()
 
@@ -368,19 +452,29 @@ def test_visual_chat_routes_speech_images_and_follow_up(library, map_payload, mo
     assert still["citations"] == ["00:01"]
     assert still["frames"][0]["seconds"] == 1.7
     assert "Название прочесть нельзя." in still["answer_text"]
-    follow_up = ask("А что произошло после этого?", [{"question": question, "answer": still["answer_text"]}])
+    follow_up = ask(
+        "А что произошло после этого?", [{"question": question, "answer": still["answer_text"]}]
+    )
     assert [item["seconds"] for item in follow_up["frames"]] == [1.8, 4.2, 6.6]
     parts = sent[-1][1][-1]["content"]
-    assert [item["text"] for item in parts[1::2]] == ["Кадр [00:01]", "Кадр [00:04]", "Кадр [00:06]"]
+    assert [item["text"] for item in parts[1::2]] == [
+        "Кадр [00:01]",
+        "Кадр [00:04]",
+        "Кадр [00:06]",
+    ]
     for frame in follow_up["frames"]:
         assert client.get(f"/api/videos/{video_id}/frames/{frame['frame_id']}").status_code == 200
 
 
 def test_search_library_and_saved_scope(library, wav_payload):
     client, service = library
-    videos = client.post("/api/videos/batch", files=[
-        ("files", (name, wav_payload)) for name in ("Север.wav", "Юг.wav", "Центр.wav", "Очередь.wav")
-    ]).json()
+    videos = client.post(
+        "/api/videos/batch",
+        files=[
+            ("files", (name, wav_payload))
+            for name in ("Север.wav", "Юг.wav", "Центр.wav", "Очередь.wav")
+        ],
+    ).json()
     for _ in range(3):
         assert service.process_next_job()
     first, second, third, queued = [video["video_id"] for video in videos]
@@ -389,12 +483,20 @@ def test_search_library_and_saved_scope(library, wav_payload):
     assert {hit["video_id"] for hit in global_hits} == {first, second, third}
     assert {hit["title"] for hit in global_hits} == {"Север.wav", "Юг.wav", "Центр.wav"}
     assert all(hit["seconds"] == 1 for hit in global_hits)
-    collection = client.post("/api/collections", json={
-        "title": "Два маршрута", "video_ids": [first, second, queued],
-    }).json()
-    selection = client.post("/api/library/search", json={
-        **query, "collection_id": collection["collection_id"],
-    }).json()
+    collection = client.post(
+        "/api/collections",
+        json={
+            "title": "Два маршрута",
+            "video_ids": [first, second, queued],
+        },
+    ).json()
+    selection = client.post(
+        "/api/library/search",
+        json={
+            **query,
+            "collection_id": collection["collection_id"],
+        },
+    ).json()
     assert {hit["video_id"] for hit in selection} == {first, second}
     assert client.post("/api/library/search", json={**query, "video_ids": []}).json() == []
 
@@ -402,9 +504,15 @@ def test_search_library_and_saved_scope(library, wav_payload):
 def test_compare_each_selected_video_and_validate_source_labels(library, wav_payload, monkeypatch):
     client, service = library
     names = ("Мост.wav", "Тоннель.wav", "Третий.wav")
-    videos = client.post("/api/videos/batch", files=[("files", (name, wav_payload)) for name in names]).json()
+    videos = client.post(
+        "/api/videos/batch", files=[("files", (name, wav_payload)) for name in names]
+    ).json()
     first, second, third = [item["video_id"] for item in videos]
-    for text in ("В первом ролике путь через мост.", "Во втором ролике путь через тоннель.", "Запасной маршрут."):
+    for text in (
+        "В первом ролике путь через мост.",
+        "Во втором ролике путь через тоннель.",
+        "Запасной маршрут.",
+    ):
         service.transcriber.text = text
         assert service.process_next_job()
 
@@ -415,29 +523,44 @@ def test_compare_each_selected_video_and_validate_source_labels(library, wav_pay
             assert "Мост.wav" in context and "Тоннель.wav" in context
             assert "путь через мост" in context and "путь через тоннель" in context
             if "ограничение высоты" in context:
-                return "У моста есть сведения о маршруте [S1]. Для тоннеля ограничение высоты не указано."
+                return (
+                    "У моста есть сведения о маршруте [S1]. "
+                    "Для тоннеля ограничение высоты не указано."
+                )
             return "В первом ролике путь через мост [S1], во втором через тоннель [S2]. [S999]"
 
     pipeline = VideoRAGPipeline(llm=ComparisonLLM(), library=service)
     monkeypatch.setattr(web, "get_pipeline", lambda: pipeline)
     ids = [first, second]
-    response = client.post("/api/chat/answer", json={
-        "video_ids": ids, "question": "Чем отличаются способы проезда?",
-    })
+    response = client.post(
+        "/api/chat/answer",
+        json={
+            "video_ids": ids,
+            "question": "Чем отличаются способы проезда?",
+        },
+    )
     assert response.status_code == 200
     assert "S999" not in response.json()["answer_text"]
     assert [item["video_id"] for item in response.json()["sources"]] == ids
     assert [item["seconds"] for item in response.json()["sources"]] == [1, 1]
-    collection = client.post("/api/collections", json={"title": "Сравнение", "video_ids": ids}).json()
-    limited = client.post("/api/chat/answer", json={
-        "collection_id": collection["collection_id"], "question": "Указано ограничение высоты?",
-    }).json()
+    collection = client.post(
+        "/api/collections", json={"title": "Сравнение", "video_ids": ids}
+    ).json()
+    limited = client.post(
+        "/api/chat/answer",
+        json={
+            "collection_id": collection["collection_id"],
+            "question": "Указано ограничение высоты?",
+        },
+    ).json()
     assert "ограничение высоты не указано" in limited["answer_text"]
     assert [item["video_id"] for item in limited["sources"]] == [first]
     assert third not in {item["video_id"] for item in limited["sources"]}
 
 
-def test_thematic_group_uses_summary_and_can_assign_automatically(library, wav_payload, monkeypatch):
+def test_thematic_group_uses_summary_and_can_assign_automatically(
+    library, wav_payload, monkeypatch
+):
     client, service = library
     names = ("Мост.wav", "Объезд.wav")
     calls = []
@@ -447,7 +570,9 @@ def test_thematic_group_uses_summary_and_can_assign_automatically(library, wav_p
         return "Маршруты" if len(calls) == 1 else "маршруты"
 
     monkeypatch.setattr(service.topic_model, "generate", determine_topic)
-    items = client.post("/api/videos/batch", files=[("files", (name, wav_payload)) for name in names]).json()
+    items = client.post(
+        "/api/videos/batch", files=[("files", (name, wav_payload)) for name in names]
+    ).json()
     first, second = [item["video_id"] for item in items]
     assert service.process_next_job()
     assert client.post(f"/api/videos/{first}/summary").status_code == 200
