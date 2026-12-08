@@ -34,6 +34,16 @@ def test_attach_fallback_citations_appends_when_missing() -> None:
     assert "[00:08]" in answer_text
 
 
+def test_attach_fallback_citations_preserves_inline_ranges() -> None:
+    results = [_result(1180.0, 1231.0), _result(1402.0, 1414.0, rank=2)]
+    text = "- Ввод с клавиатуры **19:40-20:31**.\n- Завершение [23:22–23:34]."
+
+    answer_text, citations = attach_fallback_citations(text, results)
+
+    assert answer_text == text
+    assert citations == ["19:40", "23:22"]
+
+
 def test_attach_fallback_citations_skips_no_context_answers() -> None:
     results = [_result(8.0, 20.0), _result(60.0, 80.0, rank=2)]
     answer_text, citations = attach_fallback_citations(

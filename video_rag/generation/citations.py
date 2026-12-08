@@ -8,7 +8,9 @@ from video_rag.generation.prompts import format_timestamp
 from video_rag.schemas import RetrievalResult
 
 
-TIMECODE_PATTERN = re.compile(r"\[((?:\d{2}:)?\d{2}:\d{2})\]")
+TIMECODE = r"(?:\d{2,}:)?\d{2}:\d{2}"
+TIMECODE_OR_RANGE = rf"({TIMECODE})(?:[ \t]*[-–—][ \t]*{TIMECODE})?"
+TIMECODE_PATTERN = re.compile(rf"\[{TIMECODE_OR_RANGE}\]|\*\*{TIMECODE_OR_RANGE}\*\*")
 NO_CONTEXT_PATTERNS = (
     "нет информации",
     "не найдено релевантных фрагментов",
@@ -32,10 +34,11 @@ def parse_timecode(value: str) -> float:
 def extract_citations(text: str) -> list[str]:
     seen: set[str] = set()
     citations: list[str] = []
-    for match in TIMECODE_PATTERN.findall(text):
-        if match not in seen:
-            seen.add(match)
-            citations.append(match)
+    for bracketed, bold in TIMECODE_PATTERN.findall(text):
+        citation = bracketed or bold
+        if citation not in seen:
+            seen.add(citation)
+            citations.append(citation)
     return citations
 
 

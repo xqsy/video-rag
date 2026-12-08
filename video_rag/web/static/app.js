@@ -24,10 +24,11 @@ const state = {
 
 const elements = Object.fromEntries([
   "notifications", "tab-chat", "tab-library",
-  "workspace-title", "library-title", "video-select", "video-player", "video-frame", "video-empty",
+  "workspace-title", "library-title", "video-select", "selected-video-title", "video-player", "video-frame", "video-empty",
+  "video-picker", "video-picker-panel", "video-picker-search", "video-picker-list",
   "video-empty-title", "video-empty-text", "youtube-player", "youtube-link", "dialogue-scope",
-  "workspace-grid", "viewer", "viewer-toolbar", "group-panel", "group-videos", "group-empty",
-  "moment-dialog", "moment-title", "moment-player", "moment-link", "moment-choices", "moment-error",
+  "workspace-grid", "viewer", "viewer-toolbar", "group-panel", "group-video-list", "group-videos", "group-empty",
+  "moment-dialog", "moment-title", "moment-player", "moment-link", "moment-choices", "moment-videos", "moment-error",
   "summary-panel", "chat-title",
   "dialogue-videos", "dialogue-videos-field", "generate-summary", "summary-content", "summary-feedback",
   "chat-empty", "chat-empty-title", "chat-empty-text", "question-suggestions", "chat-activity",
@@ -37,7 +38,7 @@ const elements = Object.fromEntries([
   "youtube-url", "collection-list", "collections-empty", "collection-form",
   "collection-editor", "collection-title", "collection-videos", "collection-error",
   "library-search-form", "library-search-scope", "library-search-question", "library-search-results",
-  "library-list", "library-empty", "chat-message-template", "library-card-template",
+  "library-list", "library-title-search", "library-empty", "chat-message-template", "library-card-template", "video-preview-template",
 ].map((id) => [id.replace(/-([a-z])/g, (_, letter) => letter.toUpperCase()), document.getElementById(id)]));
 
 const tabs = document.querySelectorAll("[data-tab]");
@@ -45,6 +46,9 @@ const modeButtons = document.querySelectorAll("[data-dialogue-mode]");
 const sourceButtons = document.querySelectorAll("[data-source]");
 const chatSubmit = elements.chatForm.querySelector("button");
 const searchSubmit = elements.librarySearchForm.querySelector("button");
+const videoFilters = new Map(Array.from(document.querySelectorAll("[data-video-filter]"), (input) => [
+  document.getElementById(input.getAttribute("aria-controls")), input,
+]));
 
 function loadJson(key, fallback) {
   try {
@@ -94,21 +98,55 @@ function selectedValues(list) {
   return Array.from(list.querySelectorAll("input:checked"), (input) => input.value);
 }
 
-function renderVideoChoices(list, videos, selected) {
+function normalizeVideoTitle(title) {
+  return title.normalize("NFKC").toLowerCase().replaceAll("ё", "е");
+}
+
+function filterVideoList(list) {
+  const search = videoFilters.get(list);
+  const query = normalizeVideoTitle(search.value.trim());
+  let matches = 0;
+  for (const row of list.children) {
+    const visible = normalizeVideoTitle(row.dataset.videoTitle).includes(query);
+    row.classList.toggle("hidden", !visible);
+    if (visible) matches++;
+  }
+  search.disabled = !list.children.length;
+  const noResults = query && list.children.length && !matches ? "Видео с таким названием не найдено." : "";
+  showText(document.getElementById(`${list.id}-no-results`), noResults);
+}
+
+function videoPreview(video) {
+  const preview = elements.videoPreviewTemplate.content.firstElementChild.cloneNode(true);
+  if (video.youtube_id || !/\.(wav|mp3|m4a)$/i.test(video.title)) {
+    const image = preview.querySelector("img");
+    image.addEventListener("load", () => image.classList.add("loaded"));
+    image.src = `/api/videos/${encodeURIComponent(video.video_id)}/preview?v=${video.processing_revision ?? 0}`;
+  }
+  return preview;
+}
+
+function renderVideoChoices(list, videos, selected, previews = false) {
   const active = list.contains(document.activeElement) ? document.activeElement.value : null;
   const scroll = list.scrollTop;
   const choices = videos.map((video) => {
     const label = document.createElement("label");
     label.className = "inline-choice";
+    label.dataset.videoTitle = video.title;
     const input = document.createElement("input");
     input.type = "checkbox";
     input.value = video.video_id;
     input.checked = selected.includes(video.video_id);
-    label.append(input, video.title);
+    const title = document.createElement("span");
+    title.textContent = video.title;
+    label.append(input);
+    if (previews) label.append(videoPreview(video));
+    label.append(title);
     return label;
   });
   list.replaceChildren(...choices);
   if (!videos.length) list.textContent = "Пока нет доступных видео.";
+  filterVideoList(list);
   list.scrollTop = scroll;
   if (active) Array.from(list.querySelectorAll("input")).find((input) => input.value === active)?.focus({ preventScroll: true });
 }
@@ -168,20 +206,24 @@ function renderDialogueControls() {
   elements.dialogueVideosField.classList.toggle("hidden", !manual);
   if (manual) {
     const choices = state.videos.filter((video) => video.status === "indexed" || state.dialogueVideoIds.includes(video.video_id));
-    renderVideoChoices(elements.dialogueVideos, choices, state.dialogueVideoIds);
+    renderVideoChoices(elements.dialogueVideos, choices, state.dialogueVideoIds, true);
   }
-  elements.groupVideos.classList.toggle("hidden", !members.length);
+  elements.groupVideoList.classList.toggle("hidden", !members.length);
   elements.groupEmpty.classList.toggle("hidden", !collection || members.length > 0);
   elements.groupVideos.replaceChildren(...members.map((video) => {
     const entry = document.createElement("li");
-    entry.textContent = video.title;
+    const info = document.createElement("div");
+    entry.dataset.videoTitle = video.title;
+    info.textContent = video.title;
     if (video.status !== "indexed") {
-      const status = document.createElement("span");
+      const status = document.createElement("small");
       status.textContent = video.status === "failed" ? "Не удалось подготовить" : "Готовится";
-      entry.append(status);
+      info.append(status);
     }
+    entry.append(videoPreview(video), info);
     return entry;
   }));
+  filterVideoList(elements.groupVideos);
 }
 
 function restoreRemovedCollection() {
@@ -205,6 +247,7 @@ function restoreRemovedCollection() {
 
 function setDialogueScope(scope, updateChoices = true) {
   const wasSingle = state.dialogueScope === "single";
+  if (state.dialogueScope !== scope) videoFilters.get(elements.groupVideos).value = "";
   state.dialogueScope = scope;
   state.chatError = null;
   localStorage.setItem("dialogueScope", scope);
@@ -461,22 +504,70 @@ function selectTab(tab, moveFocus = false) {
 }
 
 function populateVideoSelect() {
+  const active = elements.videoPickerList.contains(document.activeElement) ? document.activeElement.dataset.videoId : null;
+  const scroll = elements.videoPickerList.scrollTop;
   const playable = state.videos.filter((video) => video.status === "indexed" || video.youtube_id);
   if (!playable.some((video) => video.video_id === state.selectedVideoId)) {
     state.selectedVideoId = playable[0]?.video_id || "";
   }
-  elements.videoSelect.replaceChildren(...(playable.length
-    ? playable.map((video) => new Option(video.title, video.video_id))
-    : [new Option("Нет доступных видео", "")]));
+  elements.videoPickerList.replaceChildren(...playable.map((video) => {
+    const option = document.createElement("button");
+    option.type = "button";
+    option.dataset.videoId = video.video_id;
+    option.dataset.videoTitle = video.title;
+    option.textContent = video.title;
+    option.addEventListener("click", () => {
+      selectVideo(video.video_id);
+      setVideoPickerOpen(false, true);
+    });
+    return option;
+  }));
+  filterVideoList(elements.videoPickerList);
   elements.videoSelect.disabled = !playable.length;
-  elements.videoSelect.value = state.selectedVideoId;
+  if (!playable.length) setVideoPickerOpen(false);
+  updateVideoSelect();
+  elements.videoPickerList.scrollTop = scroll;
+  if (active && playable.length) {
+    const option = Array.from(elements.videoPickerList.children)
+      .find((button) => button.dataset.videoId === active && !button.classList.contains("hidden"));
+    (option || elements.videoPickerSearch).focus({ preventScroll: true });
+  }
   localStorage.setItem("selectedVideoId", state.selectedVideoId);
+}
+
+function updateVideoSelect() {
+  const video = getSelectedVideo();
+  elements.selectedVideoTitle.textContent = video?.title || "Нет доступных видео";
+  elements.videoSelect.title = video?.title || "";
+  elements.videoSelect.setAttribute("aria-label", video ? `Выбрать видео. Сейчас: ${video.title}` : "Выбрать видео");
+  for (const option of elements.videoPickerList.children) {
+    option.setAttribute("aria-current", String(option.dataset.videoId === state.selectedVideoId));
+  }
+}
+
+function setVideoPickerOpen(open, restoreFocus = false) {
+  elements.videoPickerPanel.classList.toggle("hidden", !open);
+  elements.videoSelect.setAttribute("aria-expanded", String(open));
+  if (open) {
+    elements.videoPickerSearch.value = "";
+    filterVideoList(elements.videoPickerList);
+    elements.videoPickerList.scrollTop = 0;
+    elements.videoPickerSearch.focus();
+  } else if (restoreFocus) {
+    elements.videoSelect.focus();
+  }
+}
+
+function closeVideoPickerOutside(event) {
+  if (!elements.videoPickerPanel.classList.contains("hidden") && !elements.videoPicker.contains(event.target)) {
+    setVideoPickerOpen(false);
+  }
 }
 
 function selectVideo(id) {
   const changed = state.selectedVideoId !== id;
   state.selectedVideoId = id;
-  elements.videoSelect.value = id;
+  updateVideoSelect();
   localStorage.setItem("selectedVideoId", id);
   renderChat();
   if (changed) renderSummary();
@@ -596,9 +687,16 @@ function renderChat() {
     root.classList.add(item.role);
     role.textContent = item.role === "user" ? "Вы" : "Ответ";
     if (item.role === "assistant") {
-      renderMarkdown(content, item.citedText || item.content);
+      const text = item.citedText || item.content;
+      const body = text.replace(/\r?\n\r?\nТаймкоды: (?:\[(?:\d{2,}:)?\d{2}:\d{2}\][ \t]*)+$/, "");
       const sources = item.sources || [];
-      const linked = linkTimecodes(content, { videoId: video?.video_id, sources, bare: true });
+      const timecodeOptions = { videoId: video?.video_id, sources, bare: true };
+      renderMarkdown(content, body);
+      let linked = linkTimecodes(content, timecodeOptions);
+      if (!linked && body !== text) {
+        renderMarkdown(content, text);
+        linked = linkTimecodes(content, timecodeOptions);
+      }
       if (!linked && !item.citedText && (sources.length || item.citations?.length)) {
         const moments = document.createElement("p");
         moments.append("Моменты в видео ");
@@ -744,6 +842,7 @@ function renderLibrary() {
   let nextFocus = null;
   const statuses = { new: "В очереди", processing: "Обрабатывается", failed: "Не удалось обработать" };
   elements.libraryEmpty.classList.toggle("hidden", state.videos.length > 0);
+  elements.libraryTitleSearch.classList.toggle("hidden", !state.videos.length);
   const cards = state.videos.map((video) => {
     const old = previous.get(video.video_id);
     const fragment = elements.libraryCardTemplate.content.cloneNode(true);
@@ -763,14 +862,9 @@ function renderLibrary() {
       .replace(/[^\p{L}\p{N}]+/gu, "");
     const copiedTopic = topic && titleKey(topic.title) === titleKey(video.title);
     card.dataset.videoId = video.video_id;
+    card.dataset.videoTitle = video.title;
     find(".library-title").textContent = video.title;
-    if (video.youtube_id || !/\.(wav|mp3|m4a)$/i.test(video.title)) {
-      const preview = find(".library-preview img");
-      preview.addEventListener("load", () => preview.classList.add("loaded"));
-      preview.addEventListener("error", () => preview.classList.remove("loaded"));
-      preview.classList.remove("hidden");
-      preview.src = `${pathname}/preview?v=${video.processing_revision ?? 0}`;
-    }
+    find(".library-head").prepend(videoPreview(video));
 
     for (const value of [
       video.youtube_id ? "YouTube" : "",
@@ -849,6 +943,7 @@ function renderLibrary() {
     return card;
   });
   elements.libraryList.replaceChildren(...cards);
+  filterVideoList(elements.libraryList);
   nextFocus?.focus({ preventScroll: true });
 }
 
@@ -1040,15 +1135,18 @@ function closeMoment() {
 
 function chooseMomentVideo(timecode, ids) {
   elements.momentTitle.textContent = `Где смотреть ${timecode}?`;
-  elements.momentChoices.replaceChildren(...ids.map((id) => {
+  elements.momentVideos.replaceChildren(...ids.map((id) => {
     const video = state.videos.find((item) => item.video_id === id);
     const button = document.createElement("button");
     button.type = "button";
     button.className = "secondary";
     button.textContent = video?.title || "Видео";
+    button.dataset.videoTitle = button.textContent;
     button.addEventListener("click", () => jumpToCitation(timecode, id));
     return button;
   }));
+  videoFilters.get(elements.momentVideos).value = "";
+  filterVideoList(elements.momentVideos);
   elements.momentChoices.classList.remove("hidden");
   elements.momentDialog.showModal();
 }
@@ -1436,7 +1534,32 @@ async function init() {
   });
   document.querySelectorAll("[data-add-video]").forEach((button) => button.addEventListener("click", openAddDialog));
   sourceButtons.forEach((button) => button.addEventListener("click", () => selectAddSource(button.dataset.source)));
-  elements.videoSelect.addEventListener("change", () => selectVideo(elements.videoSelect.value));
+  elements.videoSelect.addEventListener("click", () => {
+    setVideoPickerOpen(elements.videoPickerPanel.classList.contains("hidden"));
+  });
+  elements.videoPicker.addEventListener("keydown", (event) => {
+    if (elements.videoPickerPanel.classList.contains("hidden")) return;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      setVideoPickerOpen(false, true);
+    } else if (event.target === elements.videoPickerSearch && event.key === "ArrowDown") {
+      event.preventDefault();
+      elements.videoPickerList.querySelector("button:not(.hidden)")?.focus();
+    }
+  });
+  document.addEventListener("click", closeVideoPickerOutside);
+  document.addEventListener("focusin", closeVideoPickerOutside);
+  for (const [list, input] of videoFilters) {
+    input.addEventListener("input", () => {
+      filterVideoList(list);
+      list.scrollTop = 0;
+    });
+    if (input.form) {
+      input.addEventListener("keydown", (event) => {
+        if (event.key === "Enter") event.preventDefault();
+      });
+    }
+  }
   elements.videoPlayer.addEventListener("error", () => {
     if (elements.videoPlayer.hasAttribute("src")) playbackError("Не удалось воспроизвести файл.");
   });
@@ -1449,6 +1572,7 @@ async function init() {
   elements.youtubeForm.addEventListener("input", () => { if (!state.adding) showText(elements.addFeedback, ""); });
   elements.collectionEditor.addEventListener("change", () => {
     showText(elements.collectionError, "");
+    videoFilters.get(elements.collectionVideos).value = "";
     renderCollectionEditor(true);
   });
   elements.dialogueScope.addEventListener("change", () => setDialogueScope(elements.dialogueScope.value));

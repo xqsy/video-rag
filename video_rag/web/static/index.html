@@ -35,8 +35,17 @@
         <div id="workspace-grid" class="workspace-grid">
           <section id="viewer" class="viewer" aria-label="Просмотр видео">
             <div id="viewer-toolbar" class="viewer-toolbar">
-              <label for="video-select">Видео</label>
-              <select id="video-select" disabled><option>Загружаю библиотеку…</option></select>
+              <span class="viewer-label">Видео</span>
+              <div id="video-picker" class="video-picker">
+                <button id="video-select" class="video-picker-trigger" type="button" aria-label="Выбрать видео" aria-expanded="false" aria-controls="video-picker-panel" disabled>
+                  <span id="selected-video-title">Загружаю библиотеку…</span>
+                </button>
+                <div id="video-picker-panel" class="video-picker-panel hidden">
+                  <input id="video-picker-search" type="search" data-video-filter aria-controls="video-picker-list" aria-label="Искать видео для просмотра по названию" placeholder="Поиск по названию" />
+                  <div id="video-picker-list" class="video-picker-list"></div>
+                  <p id="video-picker-list-no-results" class="empty hidden" role="status"></p>
+                </div>
+              </div>
               <a id="youtube-link" class="hidden" target="_blank" rel="noopener noreferrer">Открыть на YouTube <span aria-hidden="true">↗</span></a>
             </div>
             <div class="video-frame" id="video-frame" tabindex="-1" role="group" aria-label="Плеер">
@@ -60,9 +69,15 @@
             <select id="dialogue-scope"><option value="selection">Выбрать видео вручную</option></select>
             <fieldset id="dialogue-videos-field" class="choice-field">
               <legend>Выберите видео</legend>
+              <input type="search" data-video-filter aria-controls="dialogue-videos" aria-label="Искать видео для чата по названию" placeholder="Поиск по названию" />
               <div id="dialogue-videos" class="choice-list"></div>
+              <p id="dialogue-videos-no-results" class="empty hidden" role="status"></p>
             </fieldset>
-            <ul id="group-videos" class="group-videos hidden"></ul>
+            <div id="group-video-list" class="group-video-list hidden">
+              <input type="search" data-video-filter aria-controls="group-videos" aria-label="Искать видео в подборке по названию" placeholder="Поиск по названию" />
+              <ul id="group-videos" class="group-videos"></ul>
+              <p id="group-videos-no-results" class="empty hidden" role="status"></p>
+            </div>
             <p id="group-empty" class="empty hidden">В этой подборке нет видео.</p>
           </section>
 
@@ -127,7 +142,9 @@
         <div class="library-grid">
           <section class="library-panel" aria-labelledby="list-title">
             <div class="section-header"><h2 id="list-title">Ваши видео</h2></div>
+            <input id="library-title-search" class="hidden" type="search" data-video-filter aria-controls="library-list" aria-label="Искать видео в библиотеке по названию" placeholder="Поиск по названию" />
             <div id="library-list" class="library-list"></div>
+            <p id="library-list-no-results" class="empty hidden" role="status"></p>
             <div id="library-empty" class="library-empty hidden">
               <h3>Библиотека пока пуста</h3>
               <p>Добавьте видео, чтобы смотреть его, искать моменты и задавать вопросы.</p>
@@ -146,7 +163,9 @@
                 <label>Название <input id="collection-title" type="text" maxlength="160" required /></label>
                 <fieldset class="choice-field">
                   <legend>Видео в подборке</legend>
+                  <input type="search" data-video-filter aria-controls="collection-videos" aria-label="Искать видео для подборки по названию" placeholder="Поиск по названию" />
                   <div id="collection-videos" class="choice-list"></div>
+                  <p id="collection-videos-no-results" class="empty hidden" role="status"></p>
                 </fieldset>
                 <button type="submit" class="secondary">Сохранить подборку</button>
                 <p id="collection-error" class="form-error hidden" role="alert"></p>
@@ -163,7 +182,11 @@
           <h2 id="moment-title" tabindex="-1" autofocus></h2>
           <form method="dialog"><button class="close-button" aria-label="Закрыть фрагмент">×</button></form>
         </div>
-        <div id="moment-choices" class="moment-choices hidden"></div>
+        <div id="moment-choices" class="moment-choices hidden">
+          <input type="search" data-video-filter aria-controls="moment-videos" aria-label="Искать видео с этим моментом по названию" placeholder="Поиск по названию" />
+          <div id="moment-videos" class="moment-videos"></div>
+          <p id="moment-videos-no-results" class="empty hidden" role="status"></p>
+        </div>
         <div id="moment-player"></div>
         <p id="moment-error" class="form-feedback error hidden" role="alert"></p>
         <div id="moment-link"></div>
@@ -236,13 +259,16 @@
       </article>
     </template>
 
+    <template id="video-preview-template">
+      <div class="video-preview" aria-hidden="true">
+        <span class="play-icon"></span>
+        <img alt="" loading="lazy" decoding="async" />
+      </div>
+    </template>
+
     <template id="library-card-template">
       <article class="library-card">
         <div class="library-head">
-          <div class="library-preview" aria-hidden="true">
-            <span class="play-icon"></span>
-            <img class="hidden" alt="" loading="lazy" decoding="async" />
-          </div>
           <div class="library-info">
             <h3 class="library-title"></h3>
             <div class="library-meta"></div>
