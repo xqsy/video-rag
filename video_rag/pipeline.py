@@ -52,7 +52,7 @@ ANALYTICAL_QUESTION = re.compile(
 
 def _chat_reasoning_effort(question: str) -> str:
     normalized = question.casefold().replace("ё", "е")
-    return "high" if ANALYTICAL_QUESTION.search(normalized) else "none"
+    return "high" if ANALYTICAL_QUESTION.search(normalized) else "low"
 
 
 class VideoRAGPipeline:

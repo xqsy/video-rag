@@ -533,7 +533,7 @@ def test_compare_each_selected_video_and_validate_source_labels(library, wav_pay
             assert "Мост.wav" in context and "Тоннель.wav" in context
             assert "путь через мост" in context and "путь через тоннель" in context
             if "ограничение высоты" in context:
-                assert reasoning_effort == "none"
+                assert reasoning_effort == "low"
                 return (
                     "У моста есть сведения о маршруте [S1]. "
                     "Для тоннеля ограничение высоты не указано."

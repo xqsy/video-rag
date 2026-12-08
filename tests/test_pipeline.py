@@ -65,8 +65,8 @@ def test_pipeline_answer_returns_verified_citations() -> None:
 @pytest.mark.parametrize(
     ("question", "expected"),
     [
-        ("Где объясняется формула?", "none"),
-        ("Как называется метод?", "none"),
+        ("Где объясняется формула?", "low"),
+        ("Как называется метод?", "low"),
         ("Почему выбрали этот метод?", "high"),
         ("Чем эти подходы отличаются друг от друга?", "high"),
     ],

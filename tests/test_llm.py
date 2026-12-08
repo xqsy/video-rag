@@ -91,7 +91,7 @@ def test_openrouter_sends_image_input_to_selected_model(tmp_path) -> None:
         ) == "Описание кадра"
 
 
-@pytest.mark.parametrize("effort", ["none", "high"])
+@pytest.mark.parametrize("effort", ["none", "low", "high"])
 def test_openrouter_keeps_reasoning_effort_when_retrying_truncated_response(effort) -> None:
     budgets = []
 
