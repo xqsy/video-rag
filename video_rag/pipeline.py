@@ -406,7 +406,7 @@ class VideoRAGPipeline:
                 messages=messages,
                 temperature=0.2,
                 max_tokens=settings.summary_chunk_max_tokens,
-                reasoning_effort="none",
+                reasoning_effort="low",
             )
         )
 

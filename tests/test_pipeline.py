@@ -104,13 +104,13 @@ def test_pipeline_summarize_uses_full_video_chunks() -> None:
     assert "## Таймлайн" in summary
     assert "## Тезисы\n- Итог" in summary
     assert "[00:10-00:20]" in summary
-    assert [call["reasoning_effort"] for call in llm.calls] == ["none"]
+    assert [call["reasoning_effort"] for call in llm.calls] == ["low"]
 
 
-def test_pipeline_enables_reasoning_only_for_the_final_summary_of_multiple_groups(monkeypatch) -> None:
+def test_pipeline_uses_high_reasoning_for_the_final_summary_of_multiple_groups(monkeypatch) -> None:
     monkeypatch.setattr(settings, "summary_group_size", 1)
     llm = FakeLLM()
     summary = VideoRAGPipeline(retriever=FakeRetriever(), llm=llm).summarize("video-1")
 
     assert "Финальный итог" in summary
-    assert [call["reasoning_effort"] for call in llm.calls] == ["none", "none", "none", "high"]
+    assert [call["reasoning_effort"] for call in llm.calls] == ["low", "low", "low", "high"]
