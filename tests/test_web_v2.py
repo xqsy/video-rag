@@ -95,8 +95,8 @@ def map_payload(tmp_path):
         pytest.skip("FFmpeg is required for media integration tests")
     path = tmp_path / "map.mp4"
     subprocess.run([
-        "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=c=white:s=320x180:r=10:d=4",
-        "-f", "lavfi", "-i", "anullsrc=r=16000:cl=mono", "-t", "4", "-vf",
+        "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=c=white:s=320x180:r=10:d=8",
+        "-f", "lavfi", "-i", "anullsrc=r=16000:cl=mono", "-t", "8", "-vf",
         "drawbox=x=12:y=75:w=296:h=30:color=red:t=fill", "-c:v", "libx264",
         "-pix_fmt", "yuv420p", "-c:a", "aac", str(path),
     ], check=True)
@@ -318,3 +318,55 @@ def test_vision_error_keeps_speech_and_key_frame(library, map_payload, monkeypat
     assert video["status"] == "indexed" and video["visual_error"]
     assert len(service.repository.list_frames(video_id)) == 1
     assert not service.retriever.retrieve_frames("Лесная", video_id)
+
+
+def test_visual_chat_routes_speech_images_and_follow_up(library, map_payload, monkeypatch):
+    client, service = library
+    service.transcriber.text = "Посмотрите на карту."
+    # Build a key frame locally before enabling the model for chat.
+    monkeypatch.setattr(settings, "openrouter_vision_model", None)
+    video_id = client.post("/api/videos/batch", files=[("files", ("map.mp4", map_payload))]).json()[0]["video_id"]
+    assert service.process_next_job()
+    monkeypatch.setattr(settings, "openrouter_vision_model", "fixture-vision")
+    sent = []
+
+    class RoutingLLM:
+        def generate(self, messages, model=None, temperature=0.2, max_tokens=1200):
+            sent.append((model, messages))
+            prompt = messages[-1]["content"]
+            if model:
+                images = [item for item in prompt if item["type"] == "image_url"]
+                assert "Посмотрите на карту." in prompt[0]["text"] or len(images) == 3
+                if len(images) == 3:
+                    return "На кадрах остаётся красная линия. Дальнейший маршрут не показан [00:01]."
+                return "Видна красная линия [00:01]. Название прочесть нельзя."
+            if "после этого" in prompt:
+                return "[[СЕРИЯ]]"
+            if "какого цвета" in prompt:
+                return "[[КАДР 00:01]]"
+            return "Попросили посмотреть на карту [00:01]."
+
+    pipeline = VideoRAGPipeline(llm=RoutingLLM(), library=service)
+    monkeypatch.setattr(web, "get_pipeline", lambda: pipeline)
+
+    def ask(question, history=None):
+        response = client.post("/api/chat/answer", json={
+            "video_id": video_id, "question": question, "history": history or [],
+        })
+        assert response.status_code == 200
+        return response.json()
+
+    speech = ask("Что попросил диктор?")
+    assert speech["citations"] == ["00:01"] and not speech["frames"]
+    assert len(sent) == 1 and all(isinstance(item["content"], str) for item in sent[0][1])
+    question = "А какого цвета линия?"
+    still = ask(question)
+    assert still["citations"] == ["00:01"]
+    assert still["frames"][0]["seconds"] == 1.7
+    assert "Название прочесть нельзя." in still["answer_text"]
+    follow_up = ask("А что произошло после этого?", [{"question": question, "answer": still["answer_text"]}])
+    assert [item["seconds"] for item in follow_up["frames"]] == [1.8, 4.2, 6.6]
+    parts = sent[-1][1][-1]["content"]
+    assert [item["text"] for item in parts[1::2]] == ["Кадр [00:01]", "Кадр [00:04]", "Кадр [00:06]"]
+    for frame in follow_up["frames"]:
+        assert client.get(f"/api/videos/{video_id}/frames/{frame['frame_id']}").status_code == 200

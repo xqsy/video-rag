@@ -13,7 +13,7 @@ from video_rag.config import settings
 from video_rag.generation.llm import OpenRouterLLM
 from video_rag.generation.vision import describe_frame_messages
 from video_rag.ingest.asr import TranscriptionResult, TranscriptionSegment
-from video_rag.schemas import Chunk, KeyFrame, VideoMeta
+from video_rag.schemas import Chunk, FrameReference, KeyFrame, VideoMeta
 
 
 VISUAL_CUE = re.compile(
@@ -40,6 +40,27 @@ def extract_frame(source: Path, seconds: float, target: Path) -> bool:
         logger.warning("FFmpeg snapshot failed: {}", exc)
     target.unlink(missing_ok=True)
     return False
+
+
+def sample_chat_frames(
+    video: VideoMeta, anchor: float, sequence: bool, prefer_after: bool = False,
+) -> list[tuple[FrameReference, Path]]:
+    if not video.source_path:
+        return []
+    offsets = (0.8, 3.2, 5.6) if prefer_after else (-0.5, 2.0, 4.5)
+    if not sequence:
+        offsets = (0.5,)
+    samples = []
+    for seconds in sorted({max(0, round(anchor + offset, 3)) for offset in offsets}):
+        frame_id = f"chat-{round(seconds * 1000):012d}"
+        path = (settings.frames_dir / video.video_id / f"{frame_id}.jpg").resolve()
+        if not path.is_file():
+            temporary = path.with_name(f"sample-{uuid4().hex}.jpg")
+            if not extract_frame(Path(video.source_path), seconds, temporary):
+                continue
+            temporary.replace(path)
+        samples.append((FrameReference(frame_id=frame_id, video_id=video.video_id, seconds=seconds), path))
+    return samples
 
 
 def _candidate_frames(

@@ -71,3 +71,4 @@ class Answer(BaseModel):
     question: str
     answer_text: str
     citations: list[str] = Field(default_factory=list)
+    frames: list[FrameReference] = Field(default_factory=list)

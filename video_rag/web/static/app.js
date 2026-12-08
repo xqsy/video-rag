@@ -9,6 +9,7 @@ const state = {
   refreshInFlight: null,
   youtubeApi: null,
   youtubeSession: null,
+  awaitingAnswer: false,
 };
 
 const elements = {
@@ -481,7 +482,7 @@ function renderChat() {
   elements.chatCount.textContent = `${chatItems.length} сообщений`;
   renderVideoPlayer(video);
   elements.generateSummary.disabled = video?.status !== "indexed";
-  elements.chatForm.querySelector("button[type='submit']").disabled = video?.status !== "indexed";
+  elements.chatForm.querySelector("button[type='submit']").disabled = video?.status !== "indexed" || state.awaitingAnswer;
 
   if (!video) {
     elements.chatMessages.className = "chat-messages empty";
@@ -521,6 +522,27 @@ function renderChat() {
         button.addEventListener("click", () => jumpToCitation(citation));
         citations.appendChild(button);
       });
+    }
+    if (item.role === "assistant") {
+      for (const frame of item.frames || []) {
+        const figure = document.createElement("figure");
+        figure.className = "key-frame";
+        const link = document.createElement("a");
+        const image = frameImage(frame, frame.video_id);
+        link.href = image.getAttribute("src");
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        link.append(image);
+        const caption = document.createElement("figcaption");
+        const jump = document.createElement("button");
+        jump.type = "button";
+        jump.className = "timecode";
+        jump.textContent = formatDuration(frame.seconds);
+        jump.addEventListener("click", () => jumpToCitation(jump.textContent, frame.video_id));
+        caption.append(jump);
+        figure.append(link, caption);
+        content.append(figure);
+      }
     }
     elements.chatMessages.appendChild(fragment);
   });
@@ -813,6 +835,7 @@ async function syncOnVisibilityChange() {
 
 async function submitQuestion(event) {
   event.preventDefault();
+  if (state.awaitingAnswer) return;
   const video = getSelectedVideo();
   const question = elements.questionInput.value.trim();
   if (video?.status !== "indexed") {
@@ -825,6 +848,7 @@ async function submitQuestion(event) {
   }
 
   const chatItems = getChatItems(video.video_id);
+  state.awaitingAnswer = true;
   chatItems.push({ role: "user", content: question });
   persistChat();
   renderChat();
@@ -845,7 +869,10 @@ async function submitQuestion(event) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     });
-    chatItems.push({ role: "assistant", content: answer.answer_text, citations: answer.citations || [] });
+    chatItems.push({
+      role: "assistant", content: answer.answer_text,
+      citations: answer.citations || [], frames: answer.frames || [],
+    });
     persistChat();
     setInlineActivity(elements.chatActivity);
     renderChat();
@@ -860,7 +887,8 @@ async function submitQuestion(event) {
     setStatus(error.message, true);
   } finally {
     setInlineActivity(elements.chatActivity);
-    setBusy(elements.chatForm.querySelector("button[type='submit']"), false);
+    state.awaitingAnswer = false;
+    renderChat();
   }
 }
 

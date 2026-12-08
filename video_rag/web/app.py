@@ -19,7 +19,7 @@ from video_rag.generation.citations import parse_timecode
 from video_rag.ingest.asr import ASRProfile
 from video_rag.ingest.youtube import parse_youtube_id
 from video_rag.pipeline import VideoRAGPipeline
-from video_rag.schemas import VideoCollection, VideoMeta
+from video_rag.schemas import FrameReference, VideoCollection, VideoMeta
 from video_rag.services import VideoLibraryService
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -103,6 +103,7 @@ class YouTubeRequest(BaseModel):
 class AnswerPayload(BaseModel):
     answer_text: str
     citations: list[str]
+    frames: list[FrameReference] = Field(default_factory=list)
 
 
 def parse_language(value: str) -> str | None:
@@ -119,7 +120,7 @@ def get_library_service() -> VideoLibraryService:
 
 @lru_cache(maxsize=1)
 def get_pipeline() -> VideoRAGPipeline:
-    return VideoRAGPipeline()
+    return VideoRAGPipeline(library=get_library_service())
 
 
 @app.get("/")
@@ -286,10 +287,10 @@ def generate_summary(video_id: str) -> SummaryResponse:
 
 @app.get("/api/videos/{video_id}/frames/{frame_id}")
 def get_frame(video_id: str, frame_id: str) -> FileResponse:
-    frame = get_library_service().repository.get_frame(video_id, frame_id)
-    if frame is None or not Path(frame.path).is_file():
+    path = get_library_service().frame_path(video_id, frame_id)
+    if path is None or not path.is_file():
         raise HTTPException(status_code=404, detail="Кадр не найден.")
-    return FileResponse(frame.path, media_type="image/jpeg")
+    return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "no-cache"})
 
 
 @app.post("/api/chat/answer", response_model=AnswerPayload)
@@ -309,7 +310,7 @@ def answer_question(request: AnswerRequest) -> AnswerPayload:
         )
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Ошибка генерации ответа: {exc}") from exc
-    return AnswerPayload(answer_text=answer.answer_text, citations=answer.citations)
+    return AnswerPayload(answer_text=answer.answer_text, citations=answer.citations, frames=answer.frames)
 
 
 @app.get("/api/videos/{video_id}/transcript/json")

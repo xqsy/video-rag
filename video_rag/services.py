@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from pathlib import Path
+import re
 from shutil import copyfileobj
 from threading import Lock
 from typing import BinaryIO
@@ -173,6 +174,7 @@ class VideoLibraryService:
                 raise
             for frame in previous_frames:
                 self._safe_unlink(Path(frame.path))
+            self._delete_chat_frames(video.video_id)
             indexed_meta = video.model_copy(update={
                 "duration_seconds": transcription.duration_seconds,
                 "language": transcription.language,
@@ -245,6 +247,7 @@ class VideoLibraryService:
             self.repository.delete_video(video_id)
             for frame in frames:
                 self._safe_unlink(Path(frame.path))
+            self._delete_chat_frames(video_id)
             if video.source_path:
                 self._safe_unlink(Path(video.source_path))
             self._safe_unlink(settings.audio_dir / f"{video_id}.wav")
@@ -257,6 +260,19 @@ class VideoLibraryService:
             return None
         latest = sorted(transcript_paths, key=lambda path: path.stat().st_mtime, reverse=True)[0]
         return TranscriptionResult.model_validate_json(latest.read_text(encoding="utf-8"))
+
+    def frame_path(self, video_id: str, frame_id: str) -> Path | None:
+        video = self.get_video(video_id)
+        if video is None or video.status != "indexed":
+            return None
+        if re.fullmatch(r"chat-\d{12,}", frame_id):
+            return settings.frames_dir / video_id / f"{frame_id}.jpg"
+        frame = self.repository.get_frame(video_id, frame_id)
+        return Path(frame.path) if frame else None
+
+    def _delete_chat_frames(self, video_id: str) -> None:
+        for path in (settings.frames_dir / video_id).glob("chat-*.jpg"):
+            self._safe_unlink(path)
 
     def export_transcript_json(self, video_id: str) -> str | None:
         transcript = self.load_transcript(video_id)
