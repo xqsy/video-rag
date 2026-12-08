@@ -3,197 +3,215 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Video RAG</title>
+    <meta name="theme-color" content="#f4f6ef" />
+    <title>Видеотека</title>
     <link rel="stylesheet" href="/static/styles.css" />
   </head>
   <body>
-    <div id="activity-banner" class="activity-banner hidden" aria-live="polite"></div>
-    <div class="shell">
-      <aside class="sidebar">
-        <div class="brand">
-          <div class="brand-mark">VR</div>
-          <div>
-            <h1>Video RAG</h1>
-            <p>локальная библиотека и чат</p>
-          </div>
-        </div>
-
-        <nav class="nav">
-          <button class="nav-button active" data-tab="chat">Чат</button>
-          <button class="nav-button" data-tab="library">Библиотека</button>
+    <header class="site-header">
+      <div class="shell header-inner">
+        <button type="button" class="brand" data-open-page="chat" aria-label="Видеотека — видео и чат">
+          <span class="brand-mark" aria-hidden="true"><span class="play-icon"></span></span>
+          <span>Видеотека</span>
+        </button>
+        <nav class="site-nav" aria-label="Разделы">
+          <button type="button" class="nav-button active" data-tab="chat" aria-current="page">Видео и чат</button>
+          <button type="button" class="nav-button" data-tab="library">Библиотека</button>
         </nav>
+        <button type="button" class="add-button" data-add-video><span aria-hidden="true">+</span> Добавить видео</button>
+      </div>
+    </header>
 
-        <section class="sidebar-block compact">
-          <label for="dialogue-scope">Область диалога</label>
-          <select id="dialogue-scope"></select>
-          <label for="dialogue-videos" id="dialogue-videos-label" class="hidden">Видео в диалоге</label>
-          <select id="dialogue-videos" class="hidden" multiple size="4"></select>
-        </section>
-
-        <section class="sidebar-block compact">
-          <label for="video-select">Видео</label>
-          <select id="video-select"></select>
-        </section>
-
-        <section class="sidebar-block compact">
-          <div class="stats" id="stats"></div>
-        </section>
-
-        <section class="sidebar-block compact" id="status-box">
-          <strong>Статус</strong>
-          <p id="status-text">Готово.</p>
-        </section>
-      </aside>
-
-      <main class="content">
-        <section class="tab active" id="tab-chat">
-          <header class="panel-header">
-            <div>
-              <h2>Чат по видео</h2>
-              <p>Выбор видео, просмотр, конспект и ответы в одном месте.</p>
+    <main class="shell content">
+      <section id="tab-chat" aria-labelledby="workspace-title">
+        <header class="page-header">
+          <h1 id="workspace-title" tabindex="-1">Видео и чат</h1>
+          <button type="button" class="text-button" data-open-page="library" data-focus-search>Найти момент в библиотеке <span aria-hidden="true">↗</span></button>
+        </header>
+        <div class="workspace-grid">
+          <section class="viewer" aria-label="Просмотр видео">
+            <div class="viewer-toolbar">
+              <label for="video-select">Видео</label>
+              <select id="video-select" disabled><option>Загружаю библиотеку…</option></select>
+              <a id="youtube-link" class="hidden" target="_blank" rel="noopener noreferrer">Открыть на YouTube <span aria-hidden="true">↗</span></a>
             </div>
-            <div class="toolbar">
-              <button id="generate-summary" class="secondary">Сгенерировать конспект</button>
-              <button id="clear-chat" class="secondary">Очистить чат</button>
-            </div>
-          </header>
-
-          <section class="grid grid-chat">
-            <article class="panel">
-              <div class="panel-title-row">
-                <h3>Видео</h3>
-                <span id="video-meta" class="muted">Нет выбранного видео</span>
-              </div>
-              <div class="video-frame">
-                <video id="video-player" controls preload="metadata"></video>
-                <div id="youtube-player" class="hidden"></div>
-              </div>
-              <a id="youtube-link" class="hidden" target="_blank" rel="noopener noreferrer">Открыть на YouTube</a>
-            </article>
-
-            <article class="panel">
-              <div class="panel-title-row">
-                <h3>История</h3>
-                <span id="chat-count" class="muted">0 сообщений</span>
-              </div>
-              <div id="chat-activity" class="activity-inline hidden" aria-live="polite"></div>
-              <div id="chat-messages" class="chat-messages empty">Задайте первый вопрос по видео.</div>
-              <form id="chat-form" class="chat-form">
-                <textarea id="question-input" rows="3" placeholder="Спросите о содержании видео"></textarea>
-                <button type="submit">Отправить</button>
-              </form>
-            </article>
-          </section>
-
-          <article class="panel summary-panel">
-            <div class="panel-title-row">
-              <h3>Конспект</h3>
-            </div>
-            <div id="summary-activity" class="activity-inline hidden" aria-live="polite"></div>
-            <div id="summary-content" class="summary-content empty">Конспект ещё не сгенерирован.</div>
-          </article>
-        </section>
-
-        <section class="tab" id="tab-library">
-          <header class="panel-header">
-            <div>
-              <h2>Библиотека</h2>
-              <p>Загрузка, переиндексация, удаление и экспорт транскриптов.</p>
-            </div>
-          </header>
-
-          <section class="grid grid-library">
-            <article class="panel">
-              <div class="panel-title-row">
-                <h3>Загрузить видео</h3>
-              </div>
-              <form id="upload-form" class="stack-form">
-                <input id="upload-file" type="file" accept=".mp4,.mkv,.mov,.webm,.wav,.mp3,.m4a" multiple required />
-                <label>
-                  Как добавить файлы
-                  <select id="upload-mode">
-                    <option value="separate">Добавить отдельно</option>
-                    <option value="collection">Создать подборку</option>
-                  </select>
-                </label>
-                <label id="upload-collection-field" class="hidden">
-                  Название подборки
-                  <input id="upload-collection-title" type="text" maxlength="160" />
-                </label>
-                <div class="form-row">
-                  <label>
-                    Качество транскрибации
-                    <select id="upload-profile">
-                      <option value="draft">draft</option>
-                      <option value="final">final</option>
-                    </select>
-                  </label>
-                  <label>
-                    Язык (опционально)
-                    <input id="upload-language" type="text" placeholder="ru, en и т.д." />
-                  </label>
+            <div class="video-frame" id="video-frame" tabindex="-1" role="group" aria-label="Плеер">
+              <div id="video-empty" class="video-empty">
+                <div class="play-emblem" aria-hidden="true"><span class="play-icon"></span></div>
+                <div class="video-empty-copy">
+                  <h2 id="video-empty-title">Добавьте первое видео</h2>
+                  <p id="video-empty-text">Загрузите файл или вставьте ссылку на YouTube.</p>
                 </div>
-                <button type="submit">Загрузить и проиндексировать</button>
-              </form>
-              <form id="youtube-form" class="stack-form">
-                <label>
-                  Ссылка YouTube
-                  <input id="youtube-url" type="url" required placeholder="https://www.youtube.com/watch?v=…" />
-                </label>
-                <label class="inline-choice">
-                  <input id="youtube-audio" type="checkbox" />
-                  Разрешено скачать оригинальную аудиодорожку этого видео
-                </label>
-                <button type="submit">Добавить по ссылке</button>
-              </form>
-            </article>
-
-            <article class="panel">
-              <h3>Подборки</h3>
-              <form id="collection-form" class="stack-form">
-                <label>
-                  Подборка
-                  <select id="collection-editor"></select>
-                </label>
-                <label>
-                  Название
-                  <input id="collection-title" type="text" maxlength="160" required />
-                </label>
-                <label>
-                  Видео в подборке
-                  <select id="collection-videos" size="5" multiple></select>
-                </label>
-                <button type="submit">Сохранить подборку</button>
-                <button id="open-collection-chat" type="button" class="secondary" disabled>Открыть в чате</button>
-              </form>
-            </article>
-
-            <article class="panel">
-              <h3>Поиск по библиотеке</h3>
-              <form id="library-search-form" class="stack-form">
-                <label>
-                  Где искать
-                  <select id="library-search-scope"></select>
-                </label>
-                <label>
-                  Запрос
-                  <input id="library-search-question" type="search" required maxlength="4000" placeholder="Где показывали карту объезда?" />
-                </label>
-                <button type="submit">Найти моменты</button>
-              </form>
-              <div id="library-search-results" class="search-results" aria-live="polite"></div>
-            </article>
-
-            <article class="panel">
-              <div class="panel-title-row">
-                <h3>Видео в библиотеке</h3>
-                <span id="library-count" class="muted">0</span>
+                <button type="button" class="light-button" data-add-video>Добавить видео</button>
+                <button type="button" class="light-button hidden" data-open-page="library">Открыть библиотеку</button>
               </div>
-              <div id="library-list" class="library-list empty">Библиотека пуста.</div>
-            </article>
+              <video id="video-player" class="hidden" controls preload="metadata" playsinline aria-label="Видео"></video>
+              <div id="youtube-player" class="hidden"></div>
+            </div>
           </section>
+
+          <section class="chat-panel" aria-labelledby="chat-title">
+            <div class="chat-header">
+              <div class="section-header">
+                <h2 id="chat-title">Чат по видео</h2>
+                <button id="clear-chat" type="button" class="text-button hidden">Очистить чат</button>
+              </div>
+              <div class="scope-field">
+                <label for="dialogue-scope">Где искать ответ</label>
+                <select id="dialogue-scope" disabled><option value="single">Текущее видео</option></select>
+              </div>
+              <fieldset id="dialogue-videos-field" class="choice-field hidden">
+                <legend>Видео для чата</legend>
+                <div id="dialogue-videos" class="choice-list"></div>
+              </fieldset>
+            </div>
+
+            <div class="chat-body">
+              <div id="chat-empty" class="chat-empty">
+                <span class="chat-mark" aria-hidden="true"><span></span><span></span><span></span></span>
+                <h3 id="chat-empty-title">Задайте вопрос о видео</h3>
+                <p id="chat-empty-text">Когда видео будет готово, здесь можно будет обсудить его содержание.</p>
+                <div id="question-suggestions" class="question-suggestions hidden"></div>
+              </div>
+              <div id="chat-messages" class="chat-messages hidden" role="log" aria-label="Сообщения"></div>
+              <div id="chat-activity" class="activity-inline hidden" role="status"></div>
+            </div>
+
+            <form id="chat-form" class="chat-form">
+              <p id="chat-error" class="form-error hidden" role="alert"></p>
+              <label for="question-input" class="visually-hidden">Вопрос по видео</label>
+              <textarea id="question-input" rows="2" maxlength="4000" required placeholder="Спросите о содержании видео" disabled></textarea>
+              <button type="submit" class="send-button" disabled>Отправить <span aria-hidden="true">↑</span></button>
+            </form>
+          </section>
+
+          <section class="summary-panel" aria-labelledby="summary-title">
+            <div class="section-header">
+              <h2 id="summary-title">Конспект</h2>
+              <button id="generate-summary" type="button" class="secondary" disabled>Создать конспект</button>
+            </div>
+            <div id="summary-content" class="summary-content empty" aria-live="polite">Выберите видео, чтобы создать конспект.</div>
+            <p id="summary-feedback" class="form-feedback hidden" role="status"></p>
+          </section>
+        </div>
+      </section>
+
+      <section id="tab-library" class="hidden" aria-labelledby="library-title">
+        <header class="page-header">
+          <h1 id="library-title" tabindex="-1">Библиотека</h1>
+        </header>
+        <section class="search-panel" aria-labelledby="search-title">
+          <h2 id="search-title">Найти момент в видео</h2>
+          <form id="library-search-form" class="search-form">
+            <label>
+              <span class="visually-hidden">Что найти</span>
+              <input id="library-search-question" type="search" required maxlength="4000" placeholder="Например, где карта?" />
+            </label>
+            <label>
+              <span class="visually-hidden">Где искать</span>
+              <select id="library-search-scope"><option value="">Вся библиотека</option></select>
+            </label>
+            <button type="submit" disabled>Найти моменты</button>
+          </form>
+          <div id="library-search-results" class="search-results" aria-live="polite"></div>
         </section>
-      </main>
+
+        <div class="library-grid">
+          <section class="library-panel" aria-labelledby="list-title">
+            <div class="section-header"><h2 id="list-title">Ваши видео</h2></div>
+            <div id="library-list" class="library-list"></div>
+            <div id="library-empty" class="library-empty hidden">
+              <h3>Библиотека пока пуста</h3>
+              <p>Добавьте видео, чтобы смотреть его, искать моменты и задавать вопросы.</p>
+              <button type="button" class="secondary" data-add-video>Добавить видео</button>
+            </div>
+          </section>
+
+          <section class="collections-panel" aria-labelledby="collections-title">
+            <h2 id="collections-title">Подборки</h2>
+            <ul id="collection-list" class="collection-list"></ul>
+            <p id="collections-empty" class="empty">Соберите связанные видео, чтобы искать и обсуждать их вместе.</p>
+            <details id="collection-tools">
+              <summary>Управлять подборками</summary>
+              <form id="collection-form" class="stack-form">
+                <label>Подборка <select id="collection-editor"></select></label>
+                <label>Название <input id="collection-title" type="text" maxlength="160" required /></label>
+                <fieldset class="choice-field">
+                  <legend>Видео в подборке</legend>
+                  <div id="collection-videos" class="choice-list"></div>
+                </fieldset>
+                <button type="submit" class="secondary">Сохранить подборку</button>
+                <p id="collection-error" class="form-error hidden" role="alert"></p>
+              </form>
+            </details>
+          </section>
+        </div>
+      </section>
+    </main>
+
+    <dialog id="add-dialog" aria-labelledby="add-title">
+      <div class="dialog-inner">
+        <div class="section-header">
+          <h2 id="add-title">Добавить видео</h2>
+          <form method="dialog"><button class="close-button" aria-label="Закрыть">×</button></form>
+        </div>
+        <div class="source-switch" role="group" aria-label="Способ добавления">
+          <button type="button" class="secondary" data-source="files" aria-pressed="true" autofocus>С устройства</button>
+          <button type="button" class="secondary" data-source="youtube" aria-pressed="false">С YouTube</button>
+        </div>
+        <form id="upload-form" class="stack-form">
+          <label class="file-picker" for="upload-file">
+            <span>Видео или аудио</span>
+            <input id="upload-file" type="file" accept=".mp4,.mkv,.mov,.webm,.wav,.mp3,.m4a" multiple required />
+          </label>
+          <label id="upload-mode-field" class="hidden">
+            Как добавить файлы
+            <select id="upload-mode">
+              <option value="separate">Как отдельные видео</option>
+              <option value="collection">Собрать в подборку</option>
+            </select>
+          </label>
+          <label id="upload-collection-field" class="hidden">
+            Название подборки
+            <input id="upload-collection-title" type="text" maxlength="160" />
+          </label>
+          <details class="advanced-settings">
+            <summary>Настройки распознавания речи</summary>
+            <div class="form-row">
+              <label>
+                Режим
+                <select id="upload-profile">
+                  <option value="draft">Быстрее</option>
+                  <option value="final">Точнее</option>
+                </select>
+              </label>
+              <label>
+                Язык видео
+                <input id="upload-language" type="text" placeholder="Автоматически" aria-describedby="language-hint" />
+              </label>
+            </div>
+            <p id="language-hint" class="empty">Укажите код языка, например ru или en, чтобы выбрать язык вручную.</p>
+          </details>
+          <button type="submit">Добавить файлы</button>
+        </form>
+        <form id="youtube-form" class="stack-form hidden">
+          <label>
+            Ссылка на видео YouTube
+            <input id="youtube-url" type="url" required maxlength="2048" placeholder="https://youtu.be/…" />
+          </label>
+          <label class="inline-choice">
+            <input id="youtube-audio" type="checkbox" />
+            <span>Если субтитров нет, разрешаю использовать звуковую дорожку для распознавания речи.</span>
+          </label>
+          <button type="submit">Добавить по ссылке</button>
+        </form>
+        <p id="add-feedback" class="form-feedback hidden" role="status"></p>
+      </div>
+    </dialog>
+
+    <div id="notification" class="notification hidden" role="status">
+      <span id="notification-text"></span>
+      <button id="dismiss-notification" type="button" class="close-button" aria-label="Закрыть уведомление">×</button>
     </div>
 
     <template id="chat-message-template">
@@ -207,25 +225,36 @@
     <template id="library-card-template">
       <article class="library-card">
         <div class="library-head">
-          <div>
-            <h4 class="library-title"></h4>
-            <p class="library-meta"></p>
+          <div class="library-icon" aria-hidden="true"><span class="play-icon"></span></div>
+          <div class="library-info">
+            <h3 class="library-title"></h3>
+            <div class="library-meta"></div>
           </div>
-          <button class="secondary open-chat-button">Открыть в чате</button>
+          <div class="library-primary">
+            <button type="button" class="secondary open-chat-button hidden">Открыть</button>
+            <button type="button" class="secondary retry-button hidden">Повторить</button>
+          </div>
         </div>
-        <p class="library-path"></p>
         <p class="library-error hidden"></p>
-        <div class="library-actions">
-          <select class="reindex-profile">
-            <option value="draft">draft</option>
-            <option value="final">final</option>
-          </select>
-          <button class="secondary reindex-button">Переиндексировать</button>
-          <button class="secondary topic-button">Определить тему</button>
-          <a class="secondary download-json" href="#">JSON</a>
-          <a class="secondary download-srt" href="#">SRT</a>
-          <button class="danger delete-button">Удалить</button>
-        </div>
+        <button type="button" class="secondary original-button hidden">Добавить исходный файл</button>
+        <details class="library-actions">
+          <summary>Действия с видео</summary>
+          <div class="action-row">
+            <a class="secondary download-srt">Субтитры (SRT)</a>
+            <a class="secondary download-json">Расшифровка (JSON)</a>
+            <button type="button" class="secondary topic-button">Добавить в подборку по теме</button>
+            <button type="button" class="danger delete-button">Удалить видео</button>
+          </div>
+          <form class="reindex-form form-row">
+            <label>Распознавание речи
+              <select class="reindex-profile">
+                <option value="draft">Быстрее</option>
+                <option value="final">Точнее</option>
+              </select>
+            </label>
+            <button type="submit" class="secondary reindex-button">Обработать заново</button>
+          </form>
+        </details>
       </article>
     </template>
 
