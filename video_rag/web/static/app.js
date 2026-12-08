@@ -300,6 +300,47 @@ function renderPlain(target, text) {
   target.textContent = text;
 }
 
+function secondsForTimecode(timecode) {
+  return timecode.split(":").reduce((seconds, value) => seconds * 60 + Number(value), 0);
+}
+
+function frameImage(frame, videoId) {
+  const image = document.createElement("img");
+  image.src = `/api/videos/${encodeURIComponent(videoId)}/frames/${encodeURIComponent(frame.frame_id)}`;
+  image.alt = frame.description || "Кадр из видео";
+  image.loading = "lazy";
+  return image;
+}
+
+function renderSummaryContent(data, videoId) {
+  const target = elements.summaryContent;
+  target.className = "summary-content";
+  renderMarkdown(target, data.summary || "Конспект пуст.");
+  linkTimecodes(target, videoId);
+  const moments = Array.from(target.querySelectorAll(".timecode"));
+  for (const frame of data.frames || []) {
+    const figure = document.createElement("figure");
+    const caption = document.createElement("figcaption");
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "timecode";
+    button.textContent = formatDuration(frame.seconds);
+    button.addEventListener("click", () => jumpToCitation(button.textContent, videoId));
+    caption.append(button, ` ${frame.description || frame.excerpt}`);
+    figure.className = "key-frame";
+    figure.append(frameImage(frame, videoId), caption);
+    const anchor = moments.find((moment) => {
+      const times = moment.textContent.match(/(?:\d{2,}:)?\d{2}:\d{2}/g).map(secondsForTimecode);
+      return frame.seconds >= times[0] && frame.seconds <= (times[1] ?? times[0] + 1);
+    }) || moments.find((moment) => {
+      const start = secondsForTimecode(moment.textContent.match(/(?:\d{2,}:)?\d{2}:\d{2}/)[0]);
+      return start >= frame.chunk_start && start <= frame.chunk_end;
+    });
+    const item = anchor?.closest("li, p");
+    (item || target).append(figure);
+  }
+}
+
 function persistChat() {
   saveJson("chatByVideo", state.chatByVideo);
 }
@@ -504,9 +545,7 @@ async function renderSummary() {
       renderPlain(elements.summaryContent, "Конспект ещё не сгенерирован.");
       return;
     }
-    elements.summaryContent.className = "summary-content";
-    renderMarkdown(elements.summaryContent, data.summary);
-    linkTimecodes(elements.summaryContent, video.video_id);
+    renderSummaryContent(data, video.video_id);
   } catch (error) {
     elements.summaryContent.className = "summary-content empty";
     renderPlain(elements.summaryContent, error.message);
@@ -541,8 +580,8 @@ function renderLibrary() {
     meta.textContent = `${statuses[video.status]} · ${formatDuration(video.duration_seconds)} · ${video.language || "язык не определён"}`;
     path.textContent = video.youtube_id ? `https://www.youtube.com/watch?v=${video.youtube_id}` : video.source_path;
     const error = fragment.querySelector(".library-error");
-    error.textContent = video.error || "";
-    error.classList.toggle("hidden", !video.error);
+    error.textContent = video.error || video.visual_error || "";
+    error.classList.toggle("hidden", !error.textContent);
     reindexProfile.value = video.profile || "draft";
     reindexButton.disabled = ["new", "processing"].includes(video.status);
     reindexButton.textContent = video.status === "failed" ? "Повторить обработку" : "Переиндексировать";
@@ -919,9 +958,7 @@ async function generateSummary() {
     const data = await apiJson(`/api/videos/${encodeURIComponent(video.video_id)}/summary`, {
       method: "POST",
     });
-    elements.summaryContent.className = "summary-content";
-    renderMarkdown(elements.summaryContent, data.summary || "Конспект пуст.");
-    linkTimecodes(elements.summaryContent, video.video_id);
+    if (getSelectedVideo()?.video_id === video.video_id) renderSummaryContent(data, video.video_id);
     setInlineActivity(elements.summaryActivity);
     showActivity("Конспект готов.", false);
     setStatus("Конспект готов.");

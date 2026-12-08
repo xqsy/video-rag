@@ -6,7 +6,7 @@ from pathlib import Path
 import sqlite3
 
 from video_rag.config import settings
-from video_rag.schemas import VideoCollection, VideoMeta
+from video_rag.schemas import KeyFrame, VideoCollection, VideoMeta
 from video_rag.utils import ensure_parent_dir
 
 
@@ -143,6 +143,32 @@ class VideoLibraryRepository:
                 (video_id, "", content),
             )
 
+    def list_frames(self, video_id: str) -> list[KeyFrame]:
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT payload FROM frames WHERE video_id = ? ORDER BY seconds, frame_id", (video_id,),
+            ).fetchall()
+        return [KeyFrame.model_validate_json(row["payload"]) for row in rows]
+
+    def get_frame(self, video_id: str, frame_id: str) -> KeyFrame | None:
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT payload FROM frames WHERE video_id = ? AND frame_id = ?", (video_id, frame_id),
+            ).fetchone()
+        return KeyFrame.model_validate_json(row["payload"]) if row else None
+
+    def replace_frames(self, video_id: str, frames: Sequence[KeyFrame]) -> None:
+        with self._connect() as connection:
+            connection.execute("DELETE FROM frames WHERE video_id = ?", (video_id,))
+            connection.executemany(
+                "INSERT INTO frames (video_id, frame_id, seconds, payload) VALUES (?, ?, ?, ?)",
+                [(video_id, frame.frame_id, frame.seconds, frame.model_dump_json()) for frame in frames],
+            )
+
+    def clear_summary(self, video_id: str) -> None:
+        with self._connect() as connection:
+            connection.execute("DELETE FROM summaries WHERE video_id = ?", (video_id,))
+
     def get_summary(self, video_id: str) -> str | None:
         with self._connect() as connection:
             row = connection.execute(
@@ -191,9 +217,21 @@ class VideoLibraryRepository:
                 ("error", "TEXT"),
                 ("youtube_id", "TEXT"),
                 ("allow_audio_download", "INTEGER NOT NULL DEFAULT 0"),
+                ("visual_error", "TEXT"),
             ):
                 if name not in columns:
                     connection.execute(f"ALTER TABLE videos ADD COLUMN {name} {definition}")
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS frames (
+                    video_id TEXT NOT NULL REFERENCES videos ON DELETE CASCADE,
+                    frame_id TEXT NOT NULL,
+                    seconds REAL NOT NULL,
+                    payload TEXT NOT NULL,
+                    PRIMARY KEY (video_id, frame_id)
+                )
+                """
+            )
             connection.execute(
                 """
                 CREATE TABLE IF NOT EXISTS collections (

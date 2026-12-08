@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 from video_rag.config import settings
-from video_rag.schemas import Chunk, RetrievalResult
+from video_rag.schemas import Chunk, FrameResult, KeyFrame, RetrievalResult
 
 
 class ChromaVectorStore:
@@ -97,3 +97,49 @@ class ChromaVectorStore:
 
     def delete_video(self, video_id: str) -> None:
         self._collection.delete(where={"video_id": video_id})
+
+    def frame_store(self) -> ChromaFrameStore:
+        return ChromaFrameStore(self._client)
+
+
+class ChromaFrameStore:
+    def __init__(self, client) -> None:
+        self._collection = client.get_or_create_collection(
+            name=settings.chroma_frames_collection_name,
+            metadata={"hnsw:space": "cosine"},
+        )
+
+    def replace_frames(
+        self, video_id: str, frames: Sequence[KeyFrame], embeddings: Sequence[Sequence[float]],
+    ) -> None:
+        if len(frames) != len(embeddings):
+            raise ValueError("frames and embeddings must have the same length")
+        previous = set(self._collection.get(where={"video_id": video_id}, include=[])["ids"])
+        ids = [f"{video_id}:{frame.frame_id}" for frame in frames]
+        if frames:
+            self._collection.upsert(
+                ids=ids,
+                documents=[frame.description for frame in frames],
+                embeddings=[list(embedding) for embedding in embeddings],
+                metadatas=[
+                    frame.model_dump(exclude={"description"}, mode="json") for frame in frames
+                ],
+            )
+        obsolete = previous.difference(ids)
+        if obsolete:
+            self._collection.delete(ids=sorted(obsolete))
+
+    def search(
+        self, query_embedding: Sequence[float], video_id: str | None = None, top_k: int = 5,
+    ) -> list[FrameResult]:
+        response = self._collection.query(
+            query_embeddings=[list(query_embedding)], n_results=top_k,
+            where={"video_id": video_id} if video_id else None,
+        )
+        return [
+            FrameResult(frame=KeyFrame(**metadata, description=text), score=1.0 - distance)
+            for metadata, text, distance in zip(
+                response["metadatas"][0], response["documents"][0], response["distances"][0],
+                strict=True,
+            )
+        ]

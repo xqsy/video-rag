@@ -17,6 +17,7 @@ class VideoMeta(BaseModel):
     error: str | None = None
     youtube_id: str | None = None
     allow_audio_download: bool = False
+    visual_error: str | None = None
 
 
 class VideoCollection(BaseModel):
@@ -33,6 +34,26 @@ class Chunk(BaseModel):
     start: float = Field(ge=0)
     end: float = Field(gt=0)
     text: str
+
+
+class FrameReference(BaseModel):
+    frame_id: str
+    video_id: str
+    seconds: float = Field(ge=0)
+
+
+class KeyFrame(FrameReference):
+    path: str
+    chunk_id: str
+    chunk_start: float
+    chunk_end: float
+    excerpt: str
+    description: str = ""
+
+
+class FrameResult(BaseModel):
+    frame: KeyFrame
+    score: float
 
 
 class RetrievalResult(BaseModel):

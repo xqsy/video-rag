@@ -2,6 +2,7 @@ from io import BytesIO
 from importlib import import_module
 from pathlib import Path
 import shutil
+import subprocess
 import wave
 
 from fastapi.testclient import TestClient
@@ -21,6 +22,7 @@ class FixtureTranscriber:
     def __init__(self):
         self.fail_once = set()
         self.languages = {}
+        self.text = "Trasa prowadzi przez most."
 
     def transcribe(self, audio_path, video_id, profile, language, force):
         self.languages[video_id] = language
@@ -31,7 +33,7 @@ class FixtureTranscriber:
             video_id=video_id, source_path=str(audio_path), audio_path=str(audio_path),
             model_name="fixture", profile=profile, language=language or "pl",
             duration_seconds=4, segments=[
-                TranscriptionSegment(id=0, start=1, end=3, text="Trasa prowadzi przez most."),
+                TranscriptionSegment(id=0, start=1, end=3, text=self.text),
             ],
         )
         (settings.transcripts_dir / f"{video_id}__fixture__{profile}.json").write_text(
@@ -45,6 +47,8 @@ class FixtureEmbedder:
         return [self.embed_query(text) for text in texts]
 
     def embed_query(self, text):
+        if "Лесная" in text or "Лесной" in text:
+            return [0.0, 1.0]
         return [1.0, 0.0]
 
 
@@ -52,7 +56,7 @@ class FixtureLLM:
     def generate(self, messages, temperature=0.2, max_tokens=1200):
         assert "на русском языке" in messages[0]["content"]
         prompt = messages[-1]["content"]
-        assert "Trasa prowadzi przez most." in prompt
+        assert "Trasa prowadzi przez most." in prompt or "Посмотрите на карту." in prompt
         if "Сформируй структурированный конспект" in prompt:
             return "Тезисы\n- Маршрут идёт через мост.\nТаймлайн\n- [00:01] Маршрут"
         return "Маршрут идёт через мост [00:01]."
@@ -82,6 +86,20 @@ def wav_payload(tmp_path):
     with wave.open(str(path), "wb") as stream:
         stream.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
         stream.writeframes(bytes(4 * 16000 * 2))
+    return path.read_bytes()
+
+
+@pytest.fixture
+def map_payload(tmp_path):
+    if not shutil.which("ffmpeg"):
+        pytest.skip("FFmpeg is required for media integration tests")
+    path = tmp_path / "map.mp4"
+    subprocess.run([
+        "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=c=white:s=320x180:r=10:d=4",
+        "-f", "lavfi", "-i", "anullsrc=r=16000:cl=mono", "-t", "4", "-vf",
+        "drawbox=x=12:y=75:w=296:h=30:color=red:t=fill", "-c:v", "libx264",
+        "-pix_fmt", "yuv420p", "-c:a", "aac", str(path),
+    ], check=True)
     return path.read_bytes()
 
 
@@ -242,3 +260,61 @@ def test_youtube_download_permission_original_audio_and_file_recovery(library, m
     assert client.post("/api/videos/youtube", json={
         "url": "https://youtube.com.example.org/watch?v=abcdefghijk",
     }).status_code == 422
+
+
+def test_frame_description_is_searchable_and_replaced(library, map_payload, monkeypatch):
+    client, service = library
+    service.transcriber.text = "Посмотрите на карту."
+    captions = iter(["Красная линия обозначает улицу Лесная.", "Улица Лесная выделена красным."])
+    monkeypatch.setattr(settings, "openrouter_vision_model", "fixture-vision")
+
+    def describe(messages, model, max_tokens):
+        assert model == "fixture-vision"
+        image = messages[0]["content"][1]["image_url"]["url"]
+        assert image.startswith("data:image/jpeg;base64,/9j/")
+        return next(captions)
+
+    monkeypatch.setattr(service.frame_extractor.llm, "generate", describe)
+    new = client.post("/api/videos/batch", files=[("files", ("map.mp4", map_payload))]).json()[0]
+    video_id = new["video_id"]
+    assert service.process_next_job()
+    [hit] = service.retriever.retrieve_frames("Что показали на Лесной?", video_id)
+    assert hit.score == pytest.approx(1.0)
+    assert hit.frame.seconds == 1.7
+    assert hit.frame.excerpt == "Посмотрите на карту."
+    assert hit.frame.chunk_id == service.retriever.store.list_chunks(video_id)[0].chunk_id
+    summary = client.post(f"/api/videos/{video_id}/summary").json()
+    [frame] = summary["frames"]
+    assert frame["frame_id"] == hit.frame.frame_id
+    url = f"/api/videos/{video_id}/frames/{frame['frame_id']}"
+    assert client.get(url).content.startswith(b"\xff\xd8")
+
+    assert client.post(f"/api/videos/{video_id}/retry", json={}).status_code == 202
+    assert service.process_next_job()
+    [reindexed] = service.retriever.retrieve_frames("Лесная", video_id)
+    assert reindexed.frame.frame_id == hit.frame.frame_id
+    assert reindexed.frame.description == "Улица Лесная выделена красным."
+    assert not Path(hit.frame.path).exists()
+    assert client.delete(f"/api/videos/{video_id}").status_code == 200
+    assert not service.retriever.retrieve_frames("Лесная", video_id)
+    assert not service.retriever.retrieve("карта", video_id)
+    assert client.get(url).status_code == 404
+
+
+def test_vision_error_keeps_speech_and_key_frame(library, map_payload, monkeypatch):
+    client, service = library
+    service.transcriber.text = "Посмотрите на карту."
+    monkeypatch.setattr(settings, "openrouter_vision_model", "fixture-vision")
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("429")
+
+    monkeypatch.setattr(service.frame_extractor.llm, "generate", fail)
+    video_id = client.post("/api/videos/batch", files=[
+        ("files", ("map.mp4", map_payload)),
+    ]).json()[0]["video_id"]
+    assert service.process_next_job()
+    video = client.get(f"/api/videos/{video_id}").json()
+    assert video["status"] == "indexed" and video["visual_error"]
+    assert len(service.repository.list_frames(video_id)) == 1
+    assert not service.retriever.retrieve_frames("Лесная", video_id)

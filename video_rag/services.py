@@ -13,6 +13,7 @@ from video_rag.config import settings
 from video_rag.ingest.asr import ASRProfile, TranscriptionResult, WhisperTranscriber
 from video_rag.ingest.audio import extract_audio
 from video_rag.ingest.chunker import chunk_transcription
+from video_rag.ingest.frames import KeyFrameExtractor
 from video_rag.ingest.youtube import YouTubeImportError, YouTubeSource
 from video_rag.retrieval.dense import DenseRetriever
 from video_rag.schemas import VideoMeta
@@ -27,12 +28,14 @@ class VideoLibraryService:
         retriever: DenseRetriever | None = None,
         transcriber: WhisperTranscriber | None = None,
         youtube: YouTubeSource | None = None,
+        frame_extractor: KeyFrameExtractor | None = None,
     ) -> None:
         settings.ensure_directories()
         self.repository = repository or VideoLibraryRepository()
         self.retriever = retriever or DenseRetriever()
         self.transcriber = transcriber or WhisperTranscriber()
         self.youtube = youtube or YouTubeSource()
+        self.frame_extractor = frame_extractor or KeyFrameExtractor()
         self._job_lock = Lock()
 
     def save_batch(
@@ -158,11 +161,24 @@ class VideoLibraryService:
             if hasattr(self.retriever.store, "delete_video"):
                 self.retriever.store.delete_video(video.video_id)
             self.retriever.index_chunks(chunks)
+            self.repository.clear_summary(video.video_id)
+            frames, visual_error = self.frame_extractor.extract(video, transcription, chunks)
+            previous_frames = self.repository.list_frames(video.video_id)
+            try:
+                self.retriever.index_frames(video.video_id, frames)
+                self.repository.replace_frames(video.video_id, frames)
+            except Exception:
+                for frame in frames:
+                    self._safe_unlink(Path(frame.path))
+                raise
+            for frame in previous_frames:
+                self._safe_unlink(Path(frame.path))
             indexed_meta = video.model_copy(update={
                 "duration_seconds": transcription.duration_seconds,
                 "language": transcription.language,
                 "status": "indexed",
                 "error": None,
+                "visual_error": visual_error,
             })
             self.repository.upsert_video(indexed_meta)
             return indexed_meta
@@ -224,7 +240,11 @@ class VideoLibraryService:
                 raise ValueError("Дождитесь окончания обработки видео.")
             if hasattr(self.retriever.store, "delete_video"):
                 self.retriever.store.delete_video(video_id)
+            self.retriever.index_frames(video_id, [])
+            frames = self.repository.list_frames(video_id)
             self.repository.delete_video(video_id)
+            for frame in frames:
+                self._safe_unlink(Path(frame.path))
             if video.source_path:
                 self._safe_unlink(Path(video.source_path))
             self._safe_unlink(settings.audio_dir / f"{video_id}.wav")

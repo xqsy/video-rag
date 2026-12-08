@@ -325,6 +325,21 @@ video {
   background: var(--line);
 }
 
+.key-frame {
+  margin: 0.6rem 0;
+  max-width: 360px;
+}
+
+.key-frame img {
+  display: block;
+  width: 100%;
+  border-radius: 10px;
+}
+
+.key-frame figcaption {
+  margin-top: 6px;
+}
+
 .chat-messages,
 .summary-content,
 .library-list {

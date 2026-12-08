@@ -11,7 +11,7 @@ from tenacity import retry, retry_if_exception, stop_after_attempt, wait_exponen
 from video_rag.config import settings
 
 
-Message = dict[str, str]
+Message = dict[str, Any]
 
 
 class OpenRouterRateLimitError(RuntimeError):

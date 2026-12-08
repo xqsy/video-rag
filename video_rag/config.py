@@ -14,6 +14,7 @@ class Settings(BaseSettings):
     transcripts_dir: Path = Path("data/transcripts")
     chroma_dir: Path = Path("data/chroma")
     chroma_collection_name: str = "video_chunks"
+    chroma_frames_collection_name: str = "video_frames"
     sqlite_path: Path = Path("data/library.db")
     whisper_device: str = "cpu"
     whisper_compute_type: str = "int8"
@@ -24,6 +25,8 @@ class Settings(BaseSettings):
     openrouter_base_url: str = "https://openrouter.ai/api/v1"
     openrouter_api_key: str | None = None
     openrouter_model: str = "deepseek/deepseek-v4-flash" # nvidia/nemotron-3-nano-30b-a3b:free
+    openrouter_vision_model: str | None = None
+    key_frames_max_per_video: int = Field(default=8, ge=0, le=50)
     request_timeout_seconds: float = 60.0
     answer_max_tokens: int = 1200
     summary_chunk_max_tokens: int = 1800
@@ -41,6 +44,10 @@ class Settings(BaseSettings):
     embedding_batch_size: int = 16
     log_level: str = Field(default="INFO")
 
+    @property
+    def frames_dir(self) -> Path:
+        return self.data_dir / "frames"
+
     def ensure_directories(self) -> None:
         for path in [
             self.data_dir,
@@ -48,6 +55,7 @@ class Settings(BaseSettings):
             self.audio_dir,
             self.transcripts_dir,
             self.chroma_dir,
+            self.frames_dir,
         ]:
             path.mkdir(parents=True, exist_ok=True)
 

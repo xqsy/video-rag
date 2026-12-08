@@ -74,8 +74,18 @@ class ReindexRequest(BaseModel):
     profile: ASRProfile = "draft"
 
 
+class FramePayload(BaseModel):
+    frame_id: str
+    seconds: float
+    chunk_start: float
+    chunk_end: float
+    excerpt: str
+    description: str
+
+
 class SummaryResponse(BaseModel):
     summary: str | None = None
+    frames: list[FramePayload] = Field(default_factory=list)
 
 
 class CollectionRequest(BaseModel):
@@ -249,8 +259,13 @@ def save_collection(request: CollectionRequest, collection_id: int | None = None
 
 @app.get("/api/videos/{video_id}/summary", response_model=SummaryResponse)
 def get_summary(video_id: str) -> SummaryResponse:
-    summary = get_library_service().get_summary(video_id)
-    return SummaryResponse(summary=summary)
+    service = get_library_service()
+    return summary_response(service, video_id, service.get_summary(video_id))
+
+
+def summary_response(service: VideoLibraryService, video_id: str, summary: str | None) -> SummaryResponse:
+    frames = service.repository.list_frames(video_id) if summary else []
+    return SummaryResponse(summary=summary, frames=[FramePayload(**frame.model_dump()) for frame in frames])
 
 
 @app.post("/api/videos/{video_id}/summary", response_model=SummaryResponse)
@@ -266,7 +281,15 @@ def generate_summary(video_id: str) -> SummaryResponse:
         service.save_summary(video_id, summary)
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Ошибка генерации конспекта: {exc}") from exc
-    return SummaryResponse(summary=summary)
+    return summary_response(service, video_id, summary)
+
+
+@app.get("/api/videos/{video_id}/frames/{frame_id}")
+def get_frame(video_id: str, frame_id: str) -> FileResponse:
+    frame = get_library_service().repository.get_frame(video_id, frame_id)
+    if frame is None or not Path(frame.path).is_file():
+        raise HTTPException(status_code=404, detail="Кадр не найден.")
+    return FileResponse(frame.path, media_type="image/jpeg")
 
 
 @app.post("/api/chat/answer", response_model=AnswerPayload)
