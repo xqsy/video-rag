@@ -77,6 +77,8 @@ class OpenRouterLLM:
         model: str | None = None,
         temperature: float = 0.2,
         max_tokens: int = 1200,
+        *,
+        reasoning_effort: str | None = None,
     ) -> str:
         requested_model = model or self.model
         response = self._create_completion(
@@ -84,6 +86,7 @@ class OpenRouterLLM:
             messages=messages,
             temperature=temperature,
             max_tokens=max_tokens,
+            reasoning_effort=reasoning_effort,
         )
         choice = response.choices[0] if response.choices else None
         if choice is not None and getattr(choice, "finish_reason", None) == "length" and max_tokens < 4800:
@@ -92,6 +95,7 @@ class OpenRouterLLM:
                 messages=messages,
                 temperature=temperature,
                 max_tokens=min(max_tokens * 2, 4800),
+                reasoning_effort=reasoning_effort,
             )
             choice = response.choices[0] if response.choices else None
         if choice is None or choice.message is None:
@@ -104,6 +108,8 @@ class OpenRouterLLM:
         model: str | None = None,
         temperature: float = 0.2,
         max_tokens: int = 1200,
+        *,
+        reasoning_effort: str | None = None,
     ) -> Iterator[str]:
         stream = self._create_completion(
             model=model or self.model,
@@ -111,6 +117,7 @@ class OpenRouterLLM:
             temperature=temperature,
             max_tokens=max_tokens,
             stream=True,
+            reasoning_effort=reasoning_effort,
         )
         for chunk in stream:
             if not chunk.choices:
@@ -128,6 +135,7 @@ class OpenRouterLLM:
         temperature: float,
         max_tokens: int,
         stream: bool = False,
+        reasoning_effort: str | None = None,
     ):
         try:
             return self._get_client().chat.completions.create(
@@ -136,6 +144,7 @@ class OpenRouterLLM:
                 temperature=temperature,
                 max_tokens=max_tokens,
                 stream=stream,
+                extra_body={"reasoning": {"effort": reasoning_effort}} if reasoning_effort else None,
             )
         except Exception as exc:
             if _is_rate_limit_error(exc):

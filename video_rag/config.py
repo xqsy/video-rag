@@ -24,13 +24,13 @@ class Settings(BaseSettings):
     whisper_word_timestamps: bool = False
     openrouter_base_url: str = "https://openrouter.ai/api/v1"
     openrouter_api_key: str | None = None
-    openrouter_model: str = "deepseek/deepseek-v4-flash" # nvidia/nemotron-3-nano-30b-a3b:free
+    openrouter_model: str = "deepseek/deepseek-v4.1-flash-1017"
     openrouter_vision_model: str | None = None
     key_frames_max_per_video: int = Field(default=8, ge=0, le=50)
     auto_topic_collections: bool = True
     auto_summaries: bool = True
     request_timeout_seconds: float = 60.0
-    answer_max_tokens: int = 1200
+    answer_max_tokens: int = 1600
     summary_chunk_max_tokens: int = 1800
     summary_reduce_max_tokens: int = 3200
     fallback_citation_limit: int = 2

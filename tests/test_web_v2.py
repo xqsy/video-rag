@@ -60,7 +60,7 @@ class FixtureEmbedder:
 
 
 class FixtureLLM:
-    def generate(self, messages, temperature=0.2, max_tokens=1200):
+    def generate(self, messages, temperature=0.2, max_tokens=1200, *, reasoning_effort=None):
         assert "на русском языке" in messages[0]["content"]
         prompt = messages[-1]["content"]
         assert "Trasa prowadzi przez most." in prompt or "Посмотрите на карту." in prompt
@@ -422,7 +422,7 @@ def test_visual_chat_routes_speech_images_and_follow_up(library, map_payload, mo
     sent = []
 
     class RoutingLLM:
-        def generate(self, messages, model=None, temperature=0.2, max_tokens=1200):
+        def generate(self, messages, model=None, temperature=0.2, max_tokens=1200, *, reasoning_effort=None):
             sent.append((model, messages))
             prompt = messages[-1]["content"]
             if model:
@@ -527,16 +527,18 @@ def test_compare_each_selected_video_and_validate_source_labels(library, wav_pay
         assert service.process_next_job()
 
     class ComparisonLLM:
-        def generate(self, messages, temperature=0.2, max_tokens=1200):
+        def generate(self, messages, temperature=0.2, max_tokens=1200, *, reasoning_effort=None):
             context = messages[-1]["content"]
             assert "Третий.wav" not in context and "Запасной маршрут." not in context
             assert "Мост.wav" in context and "Тоннель.wav" in context
             assert "путь через мост" in context and "путь через тоннель" in context
             if "ограничение высоты" in context:
+                assert reasoning_effort == "none"
                 return (
                     "У моста есть сведения о маршруте [S1]. "
                     "Для тоннеля ограничение высоты не указано."
                 )
+            assert reasoning_effort == "high"
             return "Во втором ролике путь через тоннель [S2], в первом через мост [S1]. [S999]"
 
     pipeline = VideoRAGPipeline(llm=ComparisonLLM(), library=service)

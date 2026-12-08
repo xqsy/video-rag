@@ -67,6 +67,7 @@ def test_openrouter_sends_image_input_to_selected_model(tmp_path) -> None:
         assert request.url.path == "/api/v1/chat/completions"
         payload = json.loads(request.content)
         assert payload["model"] == "fixture-vision"
+        assert "reasoning" not in payload
         text, image = payload["messages"][0]["content"]
         assert text["type"] == "text"
         assert image == {
@@ -88,6 +89,33 @@ def test_openrouter_sends_image_input_to_selected_model(tmp_path) -> None:
         assert llm.generate(
             describe_frame_messages(snapshot), model="fixture-vision",
         ) == "Описание кадра"
+
+
+@pytest.mark.parametrize("effort", ["none", "high"])
+def test_openrouter_keeps_reasoning_effort_when_retrying_truncated_response(effort) -> None:
+    budgets = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        assert payload["model"] == "deepseek/deepseek-v4.1-flash-1017"
+        assert payload["reasoning"] == {"effort": effort}
+        budgets.append(payload["max_tokens"])
+        return httpx.Response(200, json={
+            "choices": [{
+                "message": {"content": "Готовый ответ"},
+                "finish_reason": "length" if len(budgets) == 1 else "stop",
+            }],
+        })
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as http_client:
+        llm = OpenRouterLLM(api_key="test-key", model="deepseek/deepseek-v4.1-flash-1017")
+        llm._client = OpenAI(
+            api_key="test-key", base_url="https://fixture.invalid/api/v1", http_client=http_client,
+        )
+        assert llm.generate(
+            [{"role": "user", "content": "Вопрос"}], max_tokens=1600, reasoning_effort=effort,
+        ) == "Готовый ответ"
+    assert budgets == [1600, 3200]
 
 
 def test_isolated_http_transport_preserves_openrouter_response_and_stream() -> None:

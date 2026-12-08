@@ -40,6 +40,19 @@ if TYPE_CHECKING:
 
 SOURCE_MARKER = re.compile(r"\[\[?(S\d+)\]\]?", re.IGNORECASE)
 VISUAL_UNAVAILABLE = "В доступных материалах недостаточно сведений, чтобы подтвердить визуальную деталь."
+ANALYTICAL_QUESTION = re.compile(
+    r"\b(?:почему|зачем|объясни(?:те|ть)?|сравни(?:те|ть)?|сопостав\w*|проанализиру\w*|"
+    r"обосну\w*|сделай(?:те)?\s+вывод|чем\s+(?:\w+\s+){0,3}(?:отлича\w*|похож\w*)|"
+    r"что\s+(?:(?:у|в)\s+них\s+)?общего|в\s+чем\s+(?:разниц\w*|различ\w*|связ\w*|сходств\w*)|"
+    r"как\s+(?:\w+\s+){0,3}(?:связан\w*|влия\w*|повлия\w*|работа\w*|устроен\w*)|"
+    r"why|explain|compare|contrast|justify|analy[sz]e|infer|"
+    r"what\s+(?:is\s+)?the\s+(?:difference|relationship))\b"
+)
+
+
+def _chat_reasoning_effort(question: str) -> str:
+    normalized = question.casefold().replace("ё", "е")
+    return "high" if ANALYTICAL_QUESTION.search(normalized) else "none"
 
 
 class VideoRAGPipeline:
@@ -98,6 +111,7 @@ class VideoRAGPipeline:
             messages=routing_messages,
             temperature=0.2,
             max_tokens=settings.answer_max_tokens,
+            reasoning_effort=_chat_reasoning_effort(question),
         )
         visual_request = parse_visual_request(raw_answer) if self.library else None
         if visual_request:
@@ -171,7 +185,10 @@ class VideoRAGPipeline:
             {"role": "system", "content": messages[0]["content"] + SCOPED_VISUAL_ROUTING},
             messages[-1],
         ]
-        raw = self.llm.generate(routing, temperature=0.2, max_tokens=settings.answer_max_tokens).strip()
+        raw = self.llm.generate(
+            routing, temperature=0.2, max_tokens=settings.answer_max_tokens,
+            reasoning_effort=_chat_reasoning_effort(question),
+        ).strip()
         marker = SCOPED_VISUAL_REQUEST.match(raw)
         images = []
         if marker:
@@ -364,6 +381,7 @@ class VideoRAGPipeline:
             messages=reduce_messages,
             temperature=0.2,
             max_tokens=settings.summary_reduce_max_tokens,
+            reasoning_effort="high",
         )
         return normalize_summary_structure(reduced)
 
@@ -388,6 +406,7 @@ class VideoRAGPipeline:
                 messages=messages,
                 temperature=0.2,
                 max_tokens=settings.summary_chunk_max_tokens,
+                reasoning_effort="none",
             )
         )
 

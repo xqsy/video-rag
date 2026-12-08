@@ -1,3 +1,6 @@
+import pytest
+
+from video_rag.config import settings
 from video_rag.pipeline import VideoRAGPipeline
 from video_rag.schemas import Chunk, RetrievalResult
 
@@ -37,8 +40,11 @@ class FakeLLM:
     def __init__(self) -> None:
         self.calls = []
 
-    def generate(self, messages, temperature: float = 0.2, max_tokens: int = 700):
-        self.calls.append({"messages": messages, "temperature": temperature, "max_tokens": max_tokens})
+    def generate(self, messages, temperature: float = 0.2, max_tokens: int = 700, *, reasoning_effort=None):
+        self.calls.append({
+            "messages": messages, "temperature": temperature, "max_tokens": max_tokens,
+            "reasoning_effort": reasoning_effort,
+        })
         prompt = messages[-1]["content"]
         if "Сформируй структурированный конспект" in prompt:
             return "Тезисы\n- Итог\nТаймлайн\n- [00:10-00:20] Эпизод"
@@ -56,6 +62,24 @@ def test_pipeline_answer_returns_verified_citations() -> None:
     assert "[00:12]" in answer.answer_text
 
 
+@pytest.mark.parametrize(
+    ("question", "expected"),
+    [
+        ("Где объясняется формула?", "none"),
+        ("Как называется метод?", "none"),
+        ("Почему выбрали этот метод?", "high"),
+        ("Чем эти подходы отличаются друг от друга?", "high"),
+    ],
+)
+def test_pipeline_selects_reasoning_for_chat(question, expected) -> None:
+    llm = FakeLLM()
+    VideoRAGPipeline(retriever=FakeRetriever(), llm=llm).answer(question, "video-1")
+
+    [call] = llm.calls
+    assert call["reasoning_effort"] == expected
+    assert call["max_tokens"] == settings.answer_max_tokens
+
+
 def test_pipeline_answer_uses_history_in_retrieval_query() -> None:
     retriever = FakeRetriever()
     pipeline = VideoRAGPipeline(retriever=retriever, llm=FakeLLM())
@@ -71,7 +95,8 @@ def test_pipeline_answer_uses_history_in_retrieval_query() -> None:
 
 
 def test_pipeline_summarize_uses_full_video_chunks() -> None:
-    pipeline = VideoRAGPipeline(retriever=FakeRetriever(), llm=FakeLLM())
+    llm = FakeLLM()
+    pipeline = VideoRAGPipeline(retriever=FakeRetriever(), llm=llm)
     summary = pipeline.summarize("video-1")
 
     assert "## Тезисы" in summary
@@ -79,3 +104,13 @@ def test_pipeline_summarize_uses_full_video_chunks() -> None:
     assert "## Таймлайн" in summary
     assert "## Тезисы\n- Итог" in summary
     assert "[00:10-00:20]" in summary
+    assert [call["reasoning_effort"] for call in llm.calls] == ["none"]
+
+
+def test_pipeline_enables_reasoning_only_for_the_final_summary_of_multiple_groups(monkeypatch) -> None:
+    monkeypatch.setattr(settings, "summary_group_size", 1)
+    llm = FakeLLM()
+    summary = VideoRAGPipeline(retriever=FakeRetriever(), llm=llm).summarize("video-1")
+
+    assert "Финальный итог" in summary
+    assert [call["reasoning_effort"] for call in llm.calls] == ["none", "none", "none", "high"]
