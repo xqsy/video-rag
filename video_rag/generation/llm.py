@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Iterator, Sequence
 from collections.abc import Mapping
 import re
+import sys
 import time
 from typing import Any
 
@@ -162,10 +163,19 @@ class OpenRouterLLM:
                 )
             from openai import OpenAI
 
+            if sys.platform == "win32":
+                import httpx
+
+                from video_rag.generation.http_transport import IsolatedHTTPTransport
+
+                http_client = httpx.Client(transport=IsolatedHTTPTransport(), follow_redirects=True)
+            else:
+                http_client = None
             self._client = OpenAI(
                 api_key=self.api_key,
                 base_url=self.base_url,
                 timeout=self.timeout,
+                http_client=http_client,
                 default_headers={
                     "HTTP-Referer": "https://localhost/video-rag",
                     "X-Title": settings.app_name,

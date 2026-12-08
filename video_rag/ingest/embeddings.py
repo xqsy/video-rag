@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+import subprocess
+import sys
 
 from video_rag.config import settings
 
@@ -51,5 +53,17 @@ class EmbeddingEncoder:
                 raise RuntimeError(
                     "sentence-transformers is not installed. Install project dependencies first."
                 ) from exc
-            self._model = SentenceTransformer(self.model_name)
+            if sys.platform == "win32":
+                try:
+                    self._model = SentenceTransformer(self.model_name, local_files_only=True)
+                except OSError:
+                    # Download in a clean process so its network failure cannot stop the server.
+                    subprocess.run(
+                        [sys.executable, "-c", "from sentence_transformers import SentenceTransformer; "
+                         "import sys; SentenceTransformer(sys.argv[1], device='cpu')", self.model_name],
+                        check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                    )
+                    self._model = SentenceTransformer(self.model_name, local_files_only=True)
+            else:
+                self._model = SentenceTransformer(self.model_name)
         return self._model

@@ -1,6 +1,39 @@
+import sys
+from types import SimpleNamespace
+
+import pytest
+
+from video_rag.ingest import embeddings
 from video_rag.ingest.embeddings import EmbeddingEncoder
 
 
 def test_e5_prefixes_are_applied() -> None:
     assert EmbeddingEncoder.format_query("когда был бюджет?") == "query: когда был бюджет?"
     assert EmbeddingEncoder.format_passage("Бюджет обсуждали в начале") == "passage: Бюджет обсуждали в начале"
+
+
+@pytest.mark.parametrize("cached", [True, False])
+def test_windows_encoder_reads_local_model_and_downloads_in_helper_if_needed(monkeypatch, cached) -> None:
+    model = object()
+    loads = []
+    downloads = []
+
+    def load(name, *, local_files_only):
+        loads.append((name, local_files_only))
+        if not cached and not downloads:
+            raise OSError("Model does not exist in the cache")
+        return model
+
+    def download(command, *, check, creationflags):
+        assert check and command[0] == sys.executable
+        downloads.append(command[-1])
+
+    monkeypatch.setattr(embeddings, "sys", SimpleNamespace(platform="win32", executable=sys.executable))
+    monkeypatch.setattr(embeddings.subprocess, "run", download)
+    monkeypatch.setitem(sys.modules, "sentence_transformers", SimpleNamespace(SentenceTransformer=load))
+    encoder = EmbeddingEncoder(model_name="demo/model")
+
+    assert encoder._get_model() is model
+    assert encoder._get_model() is model
+    assert downloads == ([] if cached else ["demo/model"])
+    assert loads == [("demo/model", True)] * (1 if cached else 2)

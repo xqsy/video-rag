@@ -1,8 +1,14 @@
 import json
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import subprocess
+import sys
+from threading import Thread
 
 import httpx
 from openai import OpenAI
+import pytest
 
+from video_rag.generation.http_transport import IsolatedHTTPTransport
 from video_rag.generation.llm import OpenRouterLLM, OpenRouterRateLimitError
 from video_rag.generation.vision import describe_frame_messages
 
@@ -82,3 +88,60 @@ def test_openrouter_sends_image_input_to_selected_model(tmp_path) -> None:
         assert llm.generate(
             describe_frame_messages(snapshot), model="fixture-vision",
         ) == "Описание кадра"
+
+
+def test_isolated_http_transport_preserves_openrouter_response_and_stream() -> None:
+    requests = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            requests.append((self.path, self.headers["Authorization"], payload))
+            if payload["stream"]:
+                body = b'data: {"choices":[{"index":0,"delta":{"content":"streamed"}}]}\n\ndata: [DONE]\n\n'
+                content_type = "text/event-stream"
+            else:
+                body = json.dumps({
+                    "choices": [{"message": {"content": "ordinary"}, "finish_reason": "stop"}],
+                }).encode()
+                content_type = "application/json"
+            self.send_response(200)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            with httpx.Client(transport=IsolatedHTTPTransport()) as http_client:
+                llm = OpenRouterLLM(api_key="test-key")
+                llm._client = OpenAI(
+                    api_key="test-key", base_url=f"http://127.0.0.1:{server.server_port}/v1",
+                    http_client=http_client,
+                )
+                messages = [{"role": "user", "content": "тест"}]
+                assert llm.generate(messages) == "ordinary"
+                assert list(llm.stream_generate(messages)) == ["streamed"]
+        finally:
+            server.shutdown()
+            thread.join()
+    assert len(requests) == 2
+    assert all(
+        path == "/v1/chat/completions" and authorization == "Bearer test-key"
+        and payload["messages"] == messages
+        for path, authorization, payload in requests
+    )
+
+
+def test_isolated_http_transport_converts_helper_exit_to_connection_error(monkeypatch) -> None:
+    popen = subprocess.Popen
+
+    def failed_helper(_command, **kwargs):
+        return popen([sys.executable, "-c", "import sys; sys.stdin.read(); sys.exit(7)"], **kwargs)
+
+    monkeypatch.setattr("video_rag.generation.http_transport.subprocess.Popen", failed_helper)
+    with httpx.Client(transport=IsolatedHTTPTransport()) as client:
+        with pytest.raises(httpx.ConnectError, match="code 7"):
+            client.get("https://fixture.invalid")
