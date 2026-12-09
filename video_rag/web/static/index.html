@@ -58,7 +58,7 @@
                 <button type="button" class="light-button hidden" data-open-page="library">Открыть библиотеку</button>
               </div>
               <video id="video-player" class="hidden" controls preload="metadata" playsinline aria-label="Воспроизведение видео"></video>
-              <div id="youtube-player" class="hidden"></div>
+              <div id="youtube-player" class="youtube-player hidden"></div>
             </div>
           </section>
 
@@ -127,26 +127,17 @@
       </section>
 
       <section id="tab-library" class="hidden" aria-labelledby="library-title">
-        <header class="page-header">
+        <header class="page-header library-page-header">
           <h1 id="library-title" tabindex="-1">Библиотека</h1>
         </header>
         <div class="library-grid">
-          <section class="library-panel" aria-labelledby="list-title">
-            <div class="section-header"><h2 id="list-title">Ваши видео</h2></div>
-            <input id="library-title-search" class="hidden" type="search" data-video-filter aria-controls="library-list" aria-label="Искать видео в библиотеке по названию" placeholder="Поиск по названию" />
-            <div id="library-list" class="library-list"></div>
-            <p id="library-list-no-results" class="empty hidden" role="status"></p>
-            <div id="library-empty" class="library-empty hidden">
-              <h3>Библиотека пока пуста</h3>
-              <p>Добавьте видео, чтобы смотреть его, искать моменты и задавать вопросы.</p>
-              <button type="button" class="secondary" data-add-video>Добавить видео</button>
-            </div>
-          </section>
-
           <section class="collections-panel" aria-labelledby="collections-title">
             <h2 id="collections-title">Подборки</h2>
-            <ul id="collection-list" class="collection-list"></ul>
-            <p id="collections-empty" class="empty">Соберите связанные видео, чтобы искать и обсуждать их вместе.</p>
+            <nav class="library-scope" aria-labelledby="collections-title">
+              <button id="library-all-videos" type="button" class="text-button" aria-current="true">Все видео</button>
+              <ul id="collection-list" class="collection-list"></ul>
+            </nav>
+            <p id="collections-empty" class="empty hidden">Подборок пока нет.</p>
             <details id="collection-tools">
               <summary>Управлять подборками</summary>
               <form id="collection-form" class="stack-form">
@@ -163,6 +154,38 @@
               </form>
             </details>
           </section>
+          <div class="library-content">
+            <section id="library-watch-panel" class="library-watch-panel hidden" aria-labelledby="library-watch-title">
+              <header class="section-header">
+                <h2 id="library-watch-title" tabindex="-1"></h2>
+                <button id="close-library-watch" type="button" class="close-button" aria-label="Закрыть плеер">×</button>
+              </header>
+              <div class="video-frame">
+                <video id="library-video-player" class="hidden" controls preload="metadata" playsinline aria-label="Воспроизведение видео в библиотеке"></video>
+                <div id="library-youtube-player" class="youtube-player hidden"></div>
+              </div>
+              <p id="library-watch-error" class="form-error hidden" role="status"></p>
+              <div class="library-watch-actions">
+                <button id="library-open-video-chat" type="button" class="text-button">Чат по видео</button>
+                <a id="library-youtube-link" class="hidden" target="_blank" rel="noopener noreferrer">Открыть на YouTube <span aria-hidden="true">↗</span></a>
+              </div>
+            </section>
+            <section class="library-panel" aria-labelledby="library-list-title">
+              <div class="section-header library-list-header">
+                <h2 id="library-list-title" tabindex="-1">Все видео</h2>
+                <button id="library-discuss-collection" type="button" class="text-button hidden">Обсудить подборку</button>
+              </div>
+              <input id="library-title-search" class="hidden" type="search" data-video-filter aria-controls="library-list" aria-label="Искать видео в текущем списке по названию" placeholder="Поиск по названию" />
+              <div id="library-list" class="library-list"></div>
+              <p id="library-list-no-results" class="empty hidden" role="status"></p>
+              <div id="library-empty" class="library-empty hidden">
+                <h3>Библиотека пока пуста</h3>
+                <p>Добавьте видео, чтобы смотреть его, искать моменты и задавать вопросы.</p>
+                <button type="button" class="secondary" data-add-video>Добавить видео</button>
+              </div>
+              <p id="library-collection-empty" class="library-empty empty hidden">В этой подборке пока нет видео.</p>
+            </section>
+          </div>
         </div>
       </section>
     </main>
@@ -286,7 +309,7 @@
             <div class="library-meta"></div>
           </div>
           <div class="library-primary">
-            <button type="button" class="secondary open-chat-button hidden">Открыть</button>
+            <button type="button" class="secondary watch-video-button hidden">Смотреть</button>
             <button type="button" class="secondary retry-button hidden">Повторить</button>
           </div>
         </div>

@@ -360,15 +360,7 @@ function renderCreatedCollection(collection) {
   button.type = "button";
   button.className = "secondary";
   button.textContent = "Открыть подборку";
-  button.addEventListener("click", async () => {
-    await refreshVideos().catch(() => {});
-    selectTab("library", true);
-    elements.collectionEditor.value = String(collection.collection_id);
-    renderCollectionEditor(true);
-    const tools = document.getElementById("collection-tools");
-    tools.open = true;
-    tools.querySelector("summary").focus();
-  });
+  button.addEventListener("click", () => openLibraryCollection(collection.collection_id));
   container.append(list, button);
   return container;
 }
