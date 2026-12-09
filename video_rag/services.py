@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+from contextlib import contextmanager
 from pathlib import Path
 import re
 from shutil import copyfileobj
@@ -42,6 +43,7 @@ class VideoLibraryService:
         self.frame_extractor = frame_extractor or KeyFrameExtractor()
         self.topic_model = OpenRouterLLM()
         self._job_lock = Lock()
+        self._active_library_jobs = 0
         self._topic_lock = Lock()
         self._summary_lock = Lock()
 
@@ -87,8 +89,24 @@ class VideoLibraryService:
         video = self.repository.pending_summary()
         if video is None:
             return False
-        self._enrich_video(video)
+        with self._track_library_job():
+            self._enrich_video(video)
         return True
+
+    @property
+    def has_active_library_jobs(self) -> bool:
+        with self._job_lock:
+            return self._active_library_jobs > 0
+
+    @contextmanager
+    def _track_library_job(self):
+        with self._job_lock:
+            self._active_library_jobs += 1
+        try:
+            yield
+        finally:
+            with self._job_lock:
+                self._active_library_jobs -= 1
 
     def add_youtube(self, youtube_id: str, allow_audio_download: bool) -> VideoMeta:
         video = VideoMeta(
@@ -167,6 +185,12 @@ class VideoLibraryService:
         return self._process_video(processing_meta, force)
 
     def _process_video(self, video: VideoMeta, force: bool) -> VideoMeta:
+        with self._track_library_job():
+            indexed = self._index_video(video, force)
+            self._enrich_video(indexed)
+            return self.get_video(indexed.video_id) or indexed
+
+    def _index_video(self, video: VideoMeta, force: bool) -> VideoMeta:
         try:
             if video.youtube_id and not video.source_path:
                 info = self.youtube.metadata(video.youtube_id)
@@ -207,8 +231,7 @@ class VideoLibraryService:
                 video.model_copy(update={"status": "failed", "error": str(exc)[-700:]})
             )
             raise
-        self._enrich_video(indexed_meta)
-        return self.get_video(video.video_id) or indexed_meta
+        return indexed_meta
 
     def _enrich_video(self, video: VideoMeta) -> None:
         if video.summary_status == "pending":

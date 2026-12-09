@@ -31,6 +31,8 @@ class Settings(BaseSettings):
     auto_summaries: bool = True
     request_timeout_seconds: float = 60.0
     answer_max_tokens: int = 1600
+    library_chat_answer_max_tokens: int = Field(default=3200, ge=500)
+    library_chat_history_turns: int = Field(default=8, ge=2, le=20)
     summary_chunk_max_tokens: int = 1800
     summary_reduce_max_tokens: int = 3200
     fallback_citation_limit: int = 2

@@ -131,27 +131,38 @@ class VideoRAGPipeline:
             citations=citations,
         )
 
-    def search_library(self, question: str, videos: Sequence[VideoMeta]) -> list[VideoSource]:
+    def search_library(
+        self, question: str, videos: Sequence[VideoMeta], *, limit: int = 10,
+    ) -> list[VideoSource]:
         ready = {video.video_id: video for video in videos if video.status == "indexed"}
-        speech, frames = self.retriever.retrieve_scope(question, list(ready))
+        speech, frames = self.retriever.retrieve_scope(question, list(ready), top_k=limit)
         ranked = [
             (item.score, self._speech_source(item, ready[item.chunk.video_id])) for item in speech
         ] + [
             (item.score, self._frame_source(item, ready[item.frame.video_id])) for item in frames
         ]
         return [
-            source for score, source in sorted(ranked, key=lambda item: item[0], reverse=True)[:10]
+            source for score, source in sorted(ranked, key=lambda item: item[0], reverse=True)[:limit]
             if score >= settings.citation_score_threshold
         ]
 
     def answer_scope(
         self, question: str, videos: Sequence[VideoMeta],
-        history: Sequence[tuple[str, str]] | None = None,
+        history: Sequence[tuple[str, str]] | None = None, *,
+        library_search: bool = False, search_query: str | None = None,
     ) -> Answer:
-        history = limit_history(history, settings.history_max_turns)
-        query = build_retrieval_query(question, history, settings.retrieval_history_turns)
+        history = limit_history(
+            history, settings.library_chat_history_turns if library_search else settings.history_max_turns,
+        )
+        query = search_query or build_retrieval_query(question, history, settings.retrieval_history_turns)
         ready = {video.video_id: video for video in videos if video.status == "indexed"}
-        speech, frames = self.retriever.retrieve_scope(query, list(ready), per_video=True, top_k=3)
+        effort = _chat_reasoning_effort(question)
+        per_video = not library_search or len(ready) <= 5
+        top_k = 3 if per_video else (24 if effort == "high" else 12)
+        speech, frames = self.retriever.retrieve_scope(query, list(ready), per_video=per_video, top_k=top_k)
+        if not per_video:
+            matched = {item.chunk.video_id for item in speech} | {item.frame.video_id for item in frames}
+            videos = [video for video in videos if video.video_id in matched]
         sources = {}
         blocks = []
         for video in videos:
@@ -172,6 +183,11 @@ class VideoRAGPipeline:
                 lines.append(f"[{label}] {format_timestamp(source.seconds)}. {kind}. {source.text[:1500]}")
             blocks.append("\n".join(lines))
         if not sources:
+            if library_search:
+                return Answer(
+                    video_id="", question=question,
+                    answer_text="В выбранных видео не нашёл фрагментов, которые отвечают на этот вопрос.",
+                )
             titles = ", ".join(f"«{video.title}»" for video in videos)
             return Answer(
                 video_id="", question=question,
@@ -181,13 +197,19 @@ class VideoRAGPipeline:
         messages = self._build_answer_messages(
             question, "\n\n".join(blocks), history, response_language="русском", labeled_sources=True,
         )
-        routing = [
-            {"role": "system", "content": messages[0]["content"] + SCOPED_VISUAL_ROUTING},
-            messages[-1],
-        ]
+        system = messages[0]["content"] + SCOPED_VISUAL_ROUTING
+        if library_search:
+            system += (
+                " Используй предыдущие сообщения как контекст разговора."
+                " Отвечай на текущий вопрос и называй видео для каждого цитируемого момента."
+            )
+        routing = [{"role": "system", "content": system}, messages[-1]]
+        max_tokens = (
+            max(settings.answer_max_tokens, settings.library_chat_answer_max_tokens)
+            if library_search and effort == "high" else settings.answer_max_tokens
+        )
         raw = self.llm.generate(
-            routing, temperature=0.2, max_tokens=settings.answer_max_tokens,
-            reasoning_effort=_chat_reasoning_effort(question),
+            routing, temperature=0.2, max_tokens=max_tokens, reasoning_effort=effort,
         ).strip()
         marker = SCOPED_VISUAL_REQUEST.match(raw)
         images = []

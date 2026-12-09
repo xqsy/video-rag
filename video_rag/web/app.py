@@ -3,6 +3,7 @@ from __future__ import annotations
 from asyncio import to_thread
 from contextlib import asynccontextmanager
 from functools import lru_cache
+from hashlib import sha256
 from mimetypes import guess_type
 from pathlib import Path
 import re
@@ -18,8 +19,12 @@ from loguru import logger
 from video_rag.generation.citations import parse_timecode
 from video_rag.ingest.asr import ASRProfile
 from video_rag.ingest.youtube import parse_youtube_id
+from video_rag.library_chat import LibraryChatAssistant
 from video_rag.pipeline import VideoRAGPipeline
-from video_rag.schemas import FrameReference, VideoCollection, VideoMeta, VideoSource
+from video_rag.schemas import (
+    FrameReference, LibraryChat, LibraryChatDetail, LibraryChatScope, LibraryChatTurn,
+    VideoCollection, VideoMeta, VideoSource,
+)
 from video_rag.services import VideoLibraryService
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -85,6 +90,12 @@ class SummaryResponse(BaseModel):
     frames: list[FramePayload] = Field(default_factory=list)
 
 
+class LibraryState(BaseModel):
+    busy: bool
+    videos: list[VideoMeta]
+    collections: list[VideoCollection]
+
+
 class CollectionRequest(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)
 
@@ -97,17 +108,8 @@ class YouTubeRequest(BaseModel):
     allow_audio_download: bool = True
 
 
-class VideoScopeRequest(BaseModel):
+class VideoScopeRequest(LibraryChatScope):
     model_config = ConfigDict(str_strip_whitespace=True)
-
-    video_ids: list[str] | None = None
-    collection_id: int | None = Field(default=None, ge=1)
-
-    @model_validator(mode="after")
-    def single_scope(self):
-        if self.video_ids is not None and self.collection_id is not None:
-            raise ValueError("Выберите отдельные видео или одну подборку.")
-        return self
 
 
 class LibrarySearchRequest(VideoScopeRequest):
@@ -131,6 +133,26 @@ class AnswerPayload(BaseModel):
     frames: list[FrameReference] = Field(default_factory=list)
     sources: list[VideoSource] = Field(default_factory=list)
     cited_text: str | None = None
+
+
+class LibraryChatUpdate(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    title: str | None = Field(default=None, min_length=1, max_length=160)
+    scope: LibraryChatScope | None = None
+
+
+class LibraryChatImport(LibraryChatUpdate):
+    import_key: str = Field(min_length=1)
+    turns: list[LibraryChatTurn] = Field(min_length=1)
+
+
+class LibraryChatQuestion(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    question: str = Field(min_length=1, max_length=8000)
+    request_id: str = Field(pattern=r"^[a-f0-9]{32}$")
+    video_chats: dict[str, list[HistoryTurn]] = Field(default_factory=dict)
 
 
 def parse_language(value: str) -> str | None:
@@ -158,6 +180,18 @@ def index() -> FileResponse:
 @app.get("/api/videos", response_model=list[VideoMeta])
 def list_videos() -> list[VideoMeta]:
     return get_library_service().list_videos()
+
+
+@app.get("/api/library/state", response_model=LibraryState)
+def get_library_state() -> LibraryState:
+    service = get_library_service()
+    videos = service.list_videos()
+    busy = service.has_active_library_jobs or any(
+        video.status in ("new", "processing")
+        or (video.status == "indexed" and video.summary_status == "pending")
+        for video in videos
+    )
+    return LibraryState(busy=busy, videos=videos, collections=service.repository.list_collections())
 
 
 @app.post("/api/videos/upload", response_model=VideoMeta)
@@ -385,6 +419,92 @@ def search_library(request: LibrarySearchRequest) -> list[VideoSource]:
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     return get_pipeline().search_library(request.question, videos)
+
+
+@app.get("/api/library/chats", response_model=list[LibraryChat])
+def list_library_chats() -> list[LibraryChat]:
+    return get_library_service().repository.list_library_chats()
+
+
+@app.post("/api/library/chats", response_model=LibraryChat, status_code=201)
+def create_library_chat(request: LibraryChatUpdate) -> LibraryChat:
+    return get_library_service().repository.create_library_chat(
+        request.title or "Новый чат", request.scope or LibraryChatScope(),
+    )
+
+
+@app.post("/api/library/chats/import", response_model=LibraryChat)
+def import_library_chat(request: LibraryChatImport) -> LibraryChat:
+    try:
+        return get_library_service().repository.create_library_chat(
+            request.title or "Групповой чат", request.scope or LibraryChatScope(),
+            import_key=sha256(request.import_key.encode("utf-8")).hexdigest(), turns=request.turns,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=410, detail=str(exc)) from exc
+
+
+@app.get("/api/library/chats/{chat_id}", response_model=LibraryChatDetail)
+def get_library_chat(chat_id: int) -> LibraryChatDetail:
+    try:
+        return get_library_service().repository.get_library_chat(chat_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.patch("/api/library/chats/{chat_id}", response_model=LibraryChat)
+def update_library_chat(chat_id: int, request: LibraryChatUpdate) -> LibraryChat:
+    try:
+        return get_library_service().repository.update_library_chat(chat_id, request.title, request.scope)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.delete("/api/library/chats/{chat_id}", status_code=204)
+def delete_library_chat(chat_id: int) -> Response:
+    try:
+        get_library_service().repository.delete_library_chat(chat_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return Response(status_code=204)
+
+
+@app.post("/api/library/chats/{chat_id}/turns", response_model=LibraryChatTurn)
+def answer_in_library_chat(chat_id: int, request: LibraryChatQuestion) -> LibraryChatTurn:
+    service = get_library_service()
+    repository = service.repository
+    existing = repository.get_library_chat_turn(chat_id, request.request_id)
+    if existing is not None:
+        return existing
+    try:
+        detail = repository.get_library_chat(chat_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    videos = service.list_videos()
+    video_chats = {
+        video.video_id: [(item.question, item.answer) for item in request.video_chats[video.video_id]]
+        for video in videos if video.video_id in request.video_chats
+    }
+    try:
+        assistant = LibraryChatAssistant(service, get_pipeline())
+        answer, draft = assistant.respond(
+            request.question, videos, repository.list_collections(), detail.turns, video_chats,
+            topic_title=detail.chat.title,
+        )
+        turn = LibraryChatTurn(question=request.question, answer=answer)
+        if draft:
+            return repository.append_library_chat_turn(
+                chat_id, request.request_id, turn, draft.title, draft.video_ids,
+            )
+        return repository.append_library_chat_turn(chat_id, request.request_id, turn)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except IntegrityError as exc:
+        raise HTTPException(status_code=409, detail="Состав библиотеки изменился. Повтори запрос.") from exc
+    except Exception as exc:
+        logger.exception("Could not answer in library chat {}", chat_id)
+        raise HTTPException(status_code=500, detail="Не удалось получить ответ от чата с библиотекой.") from exc
 
 
 @app.get("/api/videos/{video_id}/transcript/json")

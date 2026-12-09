@@ -24,14 +24,13 @@
 
     <main class="shell content">
       <section id="tab-chat" aria-labelledby="workspace-title">
-        <header class="page-header">
+        <header id="workspace-header" class="page-header workspace-header">
           <h1 id="workspace-title" tabindex="-1">Видео и чат</h1>
-          <button type="button" class="text-button" data-open-page="library" data-focus-search>Найти момент в библиотеке <span aria-hidden="true">↗</span></button>
+          <div class="workspace-modes" role="group" aria-label="Какие видео обсуждаем">
+            <button type="button" class="secondary" data-dialogue-mode="single" aria-pressed="true">Одно видео</button>
+            <button type="button" class="secondary" data-dialogue-mode="library" aria-pressed="false">Чат с библиотекой</button>
+          </div>
         </header>
-        <div class="workspace-modes" role="group" aria-label="Какие видео обсуждаем">
-          <button type="button" class="secondary" data-dialogue-mode="single" aria-pressed="true">Одно видео</button>
-          <button type="button" class="secondary" data-dialogue-mode="group" aria-pressed="false">Несколько видео</button>
-        </div>
         <div id="workspace-grid" class="workspace-grid">
           <section id="viewer" class="viewer" aria-label="Просмотр видео">
             <div id="viewer-toolbar" class="viewer-toolbar">
@@ -46,7 +45,7 @@
                   <p id="video-picker-list-no-results" class="empty hidden" role="status"></p>
                 </div>
               </div>
-              <a id="youtube-link" class="hidden" target="_blank" rel="noopener noreferrer">Открыть на YouTube <span aria-hidden="true">↗</span></a>
+              <a id="youtube-link" class="hidden" target="_blank" rel="noopener noreferrer" aria-label="Открыть на YouTube"><span class="youtube-label">Открыть на </span>YouTube <span aria-hidden="true">↗</span></a>
             </div>
             <div class="video-frame" id="video-frame" tabindex="-1" role="group" aria-label="Плеер">
               <div id="video-empty" class="video-empty">
@@ -64,27 +63,25 @@
           </section>
 
           <section id="group-panel" class="group-panel hidden" aria-labelledby="group-title">
-            <h2 id="group-title">Видео в чате</h2>
-            <label for="dialogue-scope">Подборка</label>
-            <select id="dialogue-scope"><option value="selection">Выбрать видео вручную</option></select>
-            <fieldset id="dialogue-videos-field" class="choice-field">
-              <legend>Выберите видео</legend>
-              <input type="search" data-video-filter aria-controls="dialogue-videos" aria-label="Искать видео для чата по названию" placeholder="Поиск по названию" />
-              <div id="dialogue-videos" class="choice-list"></div>
-              <p id="dialogue-videos-no-results" class="empty hidden" role="status"></p>
-            </fieldset>
-            <div id="group-video-list" class="group-video-list hidden">
-              <input type="search" data-video-filter aria-controls="group-videos" aria-label="Искать видео в подборке по названию" placeholder="Поиск по названию" />
-              <ul id="group-videos" class="group-videos"></ul>
-              <p id="group-videos-no-results" class="empty hidden" role="status"></p>
+            <div class="section-header">
+              <h2 id="group-title">Чаты</h2>
+              <button id="new-library-chat" type="button" class="secondary">Новый чат</button>
             </div>
-            <p id="group-empty" class="empty hidden">В этой подборке нет видео.</p>
+            <ul id="library-chat-list" class="library-chat-list" aria-label="Темы чатов"></ul>
+            <p id="library-chat-status" class="empty hidden" role="status"></p>
           </section>
 
-          <section class="chat-panel" aria-labelledby="chat-title">
+          <section id="chat-panel" class="chat-panel" aria-labelledby="chat-title">
             <div class="chat-header">
               <div class="section-header">
-                <h2 id="chat-title">Чат по видео</h2>
+                <h2 id="chat-title" tabindex="-1">Чат по видео</h2>
+                <details id="library-chat-menu" class="chat-menu hidden">
+                  <summary aria-label="Действия с чатом" title="Действия с чатом">⋯</summary>
+                  <div class="chat-menu-actions">
+                    <button id="rename-library-chat" type="button" class="text-button">Переименовать</button>
+                    <button id="delete-library-chat" type="button" class="text-button">Удалить чат</button>
+                  </div>
+                </details>
                 <button id="clear-chat" type="button" class="text-button hidden">Очистить чат</button>
               </div>
             </div>
@@ -103,8 +100,9 @@
             <form id="chat-form" class="chat-form">
               <p id="chat-error" class="form-error hidden" role="alert"></p>
               <label for="question-input" class="visually-hidden">Вопрос по видео</label>
-              <textarea id="question-input" rows="2" maxlength="4000" required placeholder="Спросите о содержании видео" disabled></textarea>
-              <button type="submit" class="send-button" disabled>Отправить <span aria-hidden="true">↑</span></button>
+              <textarea id="question-input" rows="2" maxlength="4000" required placeholder="Спросите о содержании видео" aria-describedby="chat-keyboard-help" disabled></textarea>
+              <span id="chat-keyboard-help" class="visually-hidden">Enter отправляет сообщение, Shift+Enter добавляет новую строку.</span>
+              <button type="submit" class="send-button" aria-label="Отправить сообщение" title="Отправить (Enter)" disabled><span class="send-label">Отправить</span> <span aria-hidden="true">↑</span></button>
             </form>
           </section>
 
@@ -117,28 +115,21 @@
             <p id="summary-feedback" class="form-feedback hidden" role="status"></p>
           </section>
         </div>
+        <section id="inline-moment" class="inline-moment hidden" aria-labelledby="inline-moment-title">
+          <div class="section-header">
+            <h3 id="inline-moment-title"></h3>
+            <button id="close-inline-moment" type="button" class="close-button" aria-label="Закрыть плеер">×</button>
+          </div>
+          <div id="inline-moment-player"></div>
+          <p id="inline-moment-error" class="form-error hidden" role="status"></p>
+          <div id="inline-moment-link"></div>
+        </section>
       </section>
 
       <section id="tab-library" class="hidden" aria-labelledby="library-title">
         <header class="page-header">
           <h1 id="library-title" tabindex="-1">Библиотека</h1>
         </header>
-        <section class="search-panel" aria-labelledby="search-title">
-          <h2 id="search-title">Найти момент в видео</h2>
-          <form id="library-search-form" class="search-form">
-            <label>
-              <span class="visually-hidden">Что найти</span>
-              <input id="library-search-question" type="search" required maxlength="4000" placeholder="Например, где карта?" />
-            </label>
-            <label>
-              <span class="visually-hidden">Где искать</span>
-              <select id="library-search-scope"><option value="">Вся библиотека</option></select>
-            </label>
-            <button type="submit" disabled>Найти моменты</button>
-          </form>
-          <div id="library-search-results" class="search-results" aria-live="polite"></div>
-        </section>
-
         <div class="library-grid">
           <section class="library-panel" aria-labelledby="list-title">
             <div class="section-header"><h2 id="list-title">Ваши видео</h2></div>
@@ -187,9 +178,30 @@
           <div id="moment-videos" class="moment-videos"></div>
           <p id="moment-videos-no-results" class="empty hidden" role="status"></p>
         </div>
-        <div id="moment-player"></div>
-        <p id="moment-error" class="form-feedback error hidden" role="alert"></p>
-        <div id="moment-link"></div>
+      </div>
+    </dialog>
+
+    <dialog id="rename-chat-dialog" aria-labelledby="rename-chat-title">
+      <div class="dialog-inner">
+        <div class="section-header">
+          <h2 id="rename-chat-title">Переименовать чат</h2>
+          <form method="dialog"><button class="close-button" aria-label="Закрыть">×</button></form>
+        </div>
+        <form id="rename-chat-form" class="stack-form">
+          <label>Название <input id="rename-chat-input" type="text" maxlength="160" required autofocus /></label>
+          <button type="submit" class="secondary">Сохранить</button>
+        </form>
+      </div>
+    </dialog>
+
+    <dialog id="delete-chat-dialog" aria-labelledby="delete-chat-title" aria-describedby="delete-chat-details">
+      <div class="dialog-inner">
+        <h2 id="delete-chat-title">Удалить чат?</h2>
+        <p id="delete-chat-details"></p>
+        <form id="delete-chat-form" method="dialog" class="delete-chat-actions">
+          <button type="submit" value="cancel" class="secondary" autofocus>Отмена</button>
+          <button type="submit" value="delete" class="danger">Удалить чат</button>
+        </form>
       </div>
     </dialog>
 
@@ -301,6 +313,7 @@
       </article>
     </template>
 
+    <script src="/static/library-chat.js" defer></script>
     <script src="/static/app.js" defer></script>
   </body>
 </html>

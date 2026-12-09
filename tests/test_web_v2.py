@@ -1,9 +1,11 @@
 import shutil
 import subprocess
 import wave
+from concurrent.futures import ThreadPoolExecutor
 from importlib import import_module
 from io import BytesIO
 from pathlib import Path
+from threading import Event
 
 import pytest
 from fastapi.testclient import TestClient
@@ -11,8 +13,10 @@ from fastapi.testclient import TestClient
 from video_rag.config import settings
 from video_rag.ingest.asr import TranscriptionResult, TranscriptionSegment
 from video_rag.ingest.youtube import YouTubeSource
+from video_rag.library_chat import CollectionDraft
 from video_rag.pipeline import VideoRAGPipeline
 from video_rag.retrieval.dense import DenseRetriever
+from video_rag.schemas import Answer, Chunk, VideoMeta
 from video_rag.services import VideoLibraryService
 from video_rag.storage.sqlite import VideoLibraryRepository
 
@@ -509,6 +513,317 @@ def test_search_library_and_saved_scope(library, wav_payload):
     ).json()
     assert {hit["video_id"] for hit in selection} == {first, second}
     assert client.post("/api/library/search", json={**query, "video_ids": []}).json() == []
+
+
+def test_library_state_reports_busy_until_topic_is_saved(library, monkeypatch):
+    client, service = library
+    repository = service.repository
+    url = "/api/library/state"
+    assert client.get(url).json() == {"busy": False, "videos": [], "collections": []}
+
+    video = VideoMeta(video_id="north", source_path="", title="Северный маршрут")
+    repository.upsert_video(video)
+    assert client.get(url).json()["busy"] is True
+    assigning = Event()
+    complete = Event()
+
+    def index_job(queued, force):
+        assert force
+        indexed = queued.model_copy(update={"status": "indexed"})
+        repository.upsert_video(indexed)
+        return indexed
+
+    def assign_topic(video_id):
+        assigning.set()
+        assert complete.wait(5)
+        return repository.save_collection("Маршруты", [video_id])
+
+    monkeypatch.setattr(settings, "auto_topic_collections", True)
+    monkeypatch.setattr(service, "_index_video", index_job)
+    monkeypatch.setattr(service, "assign_topic", assign_topic)
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        job = executor.submit(service.process_next_job)
+        try:
+            assert assigning.wait(5)
+            snapshot = client.get(url).json()
+            assert snapshot["videos"][0]["status"] == "indexed"
+            assert snapshot["videos"][0]["summary_status"] == "idle"
+            assert snapshot["busy"] is True
+            assert snapshot["collections"] == []
+        finally:
+            complete.set()
+        assert job.result(5)
+
+    snapshot = client.get(url).json()
+    assert snapshot["busy"] is False
+    assert snapshot["collections"][0]["video_ids"] == ["north"]
+    repository.set_summary_status("north", "pending")
+    assert client.get(url).json()["busy"] is True
+    repository.set_summary_status("north", "failed")
+    assert client.get(url).json()["busy"] is False
+
+
+def test_library_chat_persists_topics_sources_and_actions(library, monkeypatch):
+    client, service = library
+    names = {"north": "Северный маршрут", "south": "Южный маршрут"}
+    for video_id, name in names.items():
+        service.repository.upsert_video(VideoMeta(
+            video_id=video_id, source_path="", title=name, status="indexed",
+        ))
+        service.retriever.index_chunks([Chunk(
+            chunk_id=video_id, video_id=video_id, start=1.0, end=3.0, text="Пешеходный маршрут через мост.",
+        )])
+    service.repository.save_summary("north", (
+        "## Тезисы\n\n- Пешеходный маршрут.\n\n## Решения\n\n- Использовать мост."
+        "\n\n## Таймлайн\n\n- [00:01-00:03] Переход через мост."
+    ))
+    calls = []
+
+    class ChatModel:
+        def generate(self, messages, **kwargs):
+            system, prompt = (item["content"] for item in messages)
+            calls.append(prompt)
+            if "Определи действие" in system:
+                question = prompt.rsplit("Текущая реплика: ", 1)[1]
+                if question.startswith("Покажи таймлайн"):
+                    assert "1. Северный маршрут" in prompt
+                    return '{"action":"summary","videos":[1],"sections":["timeline"]}'
+                if question.startswith("Покажи тезисы"):
+                    return '{"action":"summary","videos":[1],"sections":["points","decisions"]}'
+                if question.startswith("Пришли полный"):
+                    return '{"action":"summary","videos":[1]}'
+                if question.startswith("О чём мы говорили"):
+                    return '{"action":"video_chat","videos":[1]}'
+                if question.startswith("Создай подборку"):
+                    return '{"action":"create_collection","query":"пешеходный маршрут через мост","title":"Мосты"}'
+                if question.startswith("Предложи подборку"):
+                    return '{"action":"propose_collection","videos":[1],"title":"Черновик"}'
+                return '{"action":"answer","query":"маршрут через мост"}'
+            if "подбери видео для подборки" in system:
+                assert "Пешеходный маршрут через мост." in prompt
+                return '{"videos":[1,2,900]}'
+            if "предыдущем обсуждении" in system:
+                assert "Обсудили дорожные знаки" in prompt
+                assert "Этот контекст из другого чата" not in prompt
+                return "В чате по видео «Северный маршрут» обсудили дорожные знаки."
+            assert "Северный маршрут" in prompt and "Южный маршрут" in prompt
+            assert kwargs["max_tokens"] == settings.library_chat_answer_max_tokens
+            label = prompt.split("Видео «Северный маршрут»\n", 1)[1].split("]", 1)[0]
+            return f"В видео «Северный маршрут» показан переход через мост {label}]."
+
+    pipeline = VideoRAGPipeline(library=service, llm=ChatModel())
+    monkeypatch.setattr(web, "get_pipeline", lambda: pipeline)
+    thread = client.post("/api/library/chats", json={"scope": {"video_ids": ["north"]}}).json()
+    second_thread = client.post("/api/library/chats", json={"title": "Другая тема"}).json()
+    url = f"/api/library/chats/{thread['chat_id']}"
+
+    def ask(index, question, **context):
+        response = client.post(f"{url}/turns", json={
+            "request_id": f"{index:032x}", "question": question, **context,
+        })
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    result = ask(1, "Сравни видео про маршруты")
+    assert result["answer"]["sources"][0]["seconds"] == 1
+    assert result["answer"]["sources"][0]["video_id"] == "north"
+    assert "[[S1]]" in result["answer"]["cited_text"]
+    assert client.get(url).json()["chat"]["title"] == "Сравни видео про маршруты"
+
+    assert client.patch(url, json={"scope": {"video_ids": ["north"]}, "title": "Мои маршруты"}).status_code == 200
+    summary = ask(2, "Покажи таймлайн Северного маршрута")["answer"]
+    assert "## Таймлайн" in summary["answer_text"]
+    assert "## Тезисы" not in summary["answer_text"]
+    assert summary["cited_text"].endswith("[[S1|00:01-00:03]] Переход через мост.")
+    assert summary["sources"][0]["video_id"] == "north"
+    sections = ask(6, "Покажи тезисы и решения Северного маршрута")["answer"]["answer_text"]
+    assert "## Тезисы" in sections and "## Решения" in sections and "## Таймлайн" not in sections
+    full_summary = ask(7, "Пришли полный конспект Северного маршрута")["answer"]["answer_text"]
+    assert "## Тезисы" in full_summary and "## Решения" in full_summary and "## Таймлайн" in full_summary
+    context = ask(3, "О чём мы говорили в чате Северного маршрута?", video_chats={
+        "north": [{"question": "Что обсудили?", "answer": "Обсудили дорожные знаки"}],
+        "south": [{"question": "Что обсудили?", "answer": "Этот контекст из другого чата"}],
+    })["answer"]
+    assert context["video_id"] == "north"
+    assert "дорожные знаки" in context["answer_text"]
+
+    proposal = ask(4, "Предложи подборку Северного маршрута")
+    assert proposal["collection"] is None
+    assert client.get("/api/collections").json() == []
+    assert client.patch(url, json={"scope": {}}).status_code == 200
+    created = ask(5, "Создай подборку «Мосты»")
+    assert set(created["collection"]["video_ids"]) == set(names)
+    before_retry = len(calls)
+    assert ask(5, "Создай подборку «Мосты»") == created
+    assert len(calls) == before_retry
+    assert client.get("/api/collections").json() == [created["collection"]]
+
+    reopened = VideoLibraryRepository(settings.sqlite_path)
+    persisted = reopened.get_library_chat(thread["chat_id"])
+    assert persisted.chat.title == "Мои маршруты"
+    assert len(persisted.turns) == 7
+    assert reopened.get_library_chat(second_thread["chat_id"]).turns == []
+
+
+def test_grouped_chat_import_keeps_original_turns_on_retry(library):
+    client, service = library
+    payload = {
+        "title": "Старый чат",
+        "scope": {"video_ids": ["north"]},
+        "import_key": "browser:selection:north",
+        "turns": [{
+            "question": "Что было в начале?",
+            "answer": {
+                "video_id": "", "question": "Что было в начале?", "answer_text": "Вступление.",
+            },
+        }],
+    }
+    original = client.post("/api/library/chats/import", json=payload).json()
+    assert client.post("/api/library/chats/import", json=payload).json() == original
+    assert client.get("/api/library/chats").json() == [original]
+    detail = client.get(f"/api/library/chats/{original['chat_id']}").json()
+    assert [turn["answer"]["answer_text"] for turn in detail["turns"]] == ["Вступление."]
+
+    chat_id = original["chat_id"]
+    url = f"/api/library/chats/{chat_id}"
+    assert client.delete(url).status_code == 204
+    assert client.get(url).status_code == 404
+    assert client.patch(url, json={"title": "Старый чат"}).status_code == 404
+    assert client.get("/api/library/chats").json() == []
+    assert service.repository.get_library_chat_turn(chat_id, "import-0") is None
+    assert client.post("/api/library/chats/import", json=payload).status_code == 410
+    assert client.post("/api/library/chats", json={}).json()["chat_id"] > chat_id
+
+
+def test_deleted_library_chat_rejects_an_answer_already_in_progress(library, monkeypatch):
+    client, service = library
+    service.repository.upsert_video(VideoMeta(
+        video_id="north", source_path="", title="Северный маршрут", status="indexed",
+    ))
+    chat_id = client.post("/api/library/chats", json={}).json()["chat_id"]
+    url = f"/api/library/chats/{chat_id}"
+    started = Event()
+    release = Event()
+
+    def respond(_assistant, question, *_args, **_kwargs):
+        started.set()
+        assert release.wait(5)
+        return (
+            Answer(video_id="", question=question, answer_text="Подборка готова."),
+            CollectionDraft(title="Маршруты", video_ids=["north"]),
+        )
+
+    monkeypatch.setattr(web.LibraryChatAssistant, "respond", respond)
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        pending = executor.submit(client.post, f"{url}/turns", json={
+            "request_id": "1" * 32, "question": "Создай подборку маршрутов.",
+        })
+        try:
+            assert started.wait(5)
+            assert client.delete(url).status_code == 204
+        finally:
+            release.set()
+        assert pending.result(5).status_code == 404
+    assert client.get("/api/collections").json() == []
+
+
+def test_library_chat_reads_saved_collections_and_switches_subjects(library, monkeypatch):
+    client, service = library
+    records = [
+        ("code", "Изучение C# для начинающих", "Метод позволяет читать строку."),
+        ("physics", "Демонстрация падения", "Тела падают с одинаковым ускорением."),
+    ]
+    for video_id, name, _ in records:
+        service.repository.upsert_video(VideoMeta(
+            video_id=video_id, source_path="", title=name, status="new",
+        ))
+    code = service.repository.save_collection("Основы C", ["code"])
+    physics = service.repository.save_collection("Симуляции", ["physics"])
+    service.repository.save_collection("Избранное", [])
+
+    class CatalogModel:
+        def generate(self, messages, **kwargs):
+            system, prompt = (item["content"] for item in messages)
+            if "Определи действие" in system:
+                question = prompt.rsplit("Текущая реплика: ", 1)[1]
+                assert "Основы C (1 видео) — Изучение C# для начинающих" in prompt
+                assert "Симуляции" in prompt and "Избранное" in prompt
+                if question.startswith("Есть ли"):
+                    return f'{{"action":"browse_collections","collections":[{code.collection_id}]}}'
+                if question.startswith("Что входит"):
+                    assert "Подходящие подборки." in prompt and "**Основы C**" in prompt
+                    return (
+                        f'{{"action":"browse_collections","collections":[{code.collection_id}],'
+                        '"follow_up":true,"include_members":true}'
+                    )
+                if question.startswith("Покажи все"):
+                    return '{"action":"browse_collections","list_all":true}'
+                if question.startswith("Теперь в подборке"):
+                    return f'{{"action":"answer","collections":[{physics.collection_id}]}}'
+                if question.startswith("А какой"):
+                    return '{"action":"answer","videos":[1],"follow_up":true}'
+                return '{"action":"answer","videos":[1]}'
+
+            context = prompt.rsplit("Контекст:\n", 1)[1]
+            assert "История диалога" in prompt
+            if "теперь про C#" in context:
+                assert "Демонстрация падения" in prompt
+                assert "Демонстрация падения" not in context
+                return "Изучение C# для начинающих [S1]."
+            assert "Тела падают с одинаковым ускорением." in context
+            assert "Изучение C#" not in context
+            if "А какой" in context:
+                assert "Говорится о падении" in prompt
+            else:
+                assert "Основы C" in prompt
+            return "Говорится о падении [S1]."
+
+    pipeline = VideoRAGPipeline(library=service, llm=CatalogModel())
+    queries = []
+    original_retrieve = pipeline.retriever.retrieve_scope
+
+    def retrieve(query, video_ids, **options):
+        queries.append((query, list(video_ids)))
+        return original_retrieve(query, video_ids, **options)
+
+    monkeypatch.setattr(pipeline.retriever, "retrieve_scope", retrieve)
+    monkeypatch.setattr(web, "get_pipeline", lambda: pipeline)
+    thread = client.post("/api/library/chats", json={
+        "scope": {"collection_id": physics.collection_id}, "title": "Симуляции",
+    }).json()
+
+    def ask(index, question):
+        response = client.post(f"/api/library/chats/{thread['chat_id']}/turns", json={
+            "request_id": f"{index:032x}", "question": question,
+        })
+        assert response.status_code == 200, response.text
+        return response.json()["answer"]
+
+    relevant = ask(1, "Есть ли у нас подборки по программированию?")
+    assert "Основы C" in relevant["answer_text"] and "Симуляции" not in relevant["answer_text"]
+    members = ask(2, "Что входит в эту подборку?")
+    assert "Изучение C# для начинающих" in members["answer_text"]
+    all_collections = ask(3, "Покажи все подборки")
+    assert all(name in all_collections["answer_text"] for name in ("Основы C", "Симуляции", "Избранное"))
+
+    for video_id, name, transcript in records:
+        service.repository.upsert_video(VideoMeta(
+            video_id=video_id, source_path="", title=name, status="indexed",
+        ))
+        service.retriever.index_chunks([Chunk(
+            chunk_id=video_id, video_id=video_id, start=1.0, end=3.0, text=transcript,
+        )])
+    physics_question = "Теперь в подборке «Симуляции», где показано падение?"
+    physics_answer = ask(4, physics_question)
+    assert physics_answer["sources"][0]["video_id"] == "physics"
+    assert queries[-1] == (physics_question, ["physics"])
+    follow_up = ask(5, "А какой момент в этом видео?")
+    assert follow_up["sources"][0]["video_id"] == "physics"
+    assert "Говорится о падении" in queries[-1][0]
+    code_question = "А теперь про C#, где показан этот метод? Я спрашиваю теперь про C#."
+    code_answer = ask(6, code_question)
+    assert code_answer["sources"][0]["video_id"] == "code"
+    assert queries[-1] == (code_question, ["code"])
 
 
 def test_compare_each_selected_video_and_validate_source_labels(library, wav_payload, monkeypatch):

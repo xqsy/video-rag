@@ -7,7 +7,10 @@ import sqlite3
 
 from video_rag.config import settings
 from video_rag.generation.topics import normalize_topic_title, topic_from_video_title
-from video_rag.schemas import KeyFrame, SummaryStatus, VideoCollection, VideoMeta
+from video_rag.schemas import (
+    KeyFrame, LibraryChat, LibraryChatDetail, LibraryChatScope, LibraryChatTurn,
+    SummaryStatus, VideoCollection, VideoMeta,
+)
 from video_rag.utils import ensure_parent_dir
 
 
@@ -144,6 +147,141 @@ class VideoLibraryRepository:
         return VideoCollection(
             collection_id=collection_id, title=title, video_ids=video_ids,
             thematic=thematic,
+        )
+
+    def list_library_chats(self) -> list[LibraryChat]:
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT * FROM library_chats WHERE deleted = 0 ORDER BY updated_at DESC, chat_id DESC"
+            ).fetchall()
+        return [self._row_to_library_chat(row) for row in rows]
+
+    def get_library_chat(self, chat_id: int) -> LibraryChatDetail:
+        with self._connect() as connection:
+            connection.execute("BEGIN")
+            row = connection.execute(
+                "SELECT * FROM library_chats WHERE chat_id = ? AND deleted = 0", (chat_id,),
+            ).fetchone()
+            if row is None:
+                raise LookupError("Чат не найден.")
+            turns = connection.execute(
+                "SELECT payload FROM library_chat_turns WHERE chat_id = ? ORDER BY turn_id",
+                (chat_id,),
+            ).fetchall()
+        return LibraryChatDetail(
+            chat=self._row_to_library_chat(row),
+            turns=[LibraryChatTurn.model_validate_json(turn["payload"]) for turn in turns],
+        )
+
+    def create_library_chat(
+        self, title: str, scope: LibraryChatScope, *,
+        import_key: str | None = None, turns: Sequence[LibraryChatTurn] = (),
+    ) -> LibraryChat:
+        with self._connect() as connection:
+            row = connection.execute(
+                """
+                INSERT INTO library_chats (title, scope, import_key) VALUES (?, ?, ?)
+                ON CONFLICT(import_key) DO NOTHING RETURNING *
+                """,
+                (title, scope.model_dump_json(), import_key),
+            ).fetchone()
+            if row is None:
+                row = connection.execute(
+                    "SELECT * FROM library_chats WHERE import_key = ?", (import_key,),
+                ).fetchone()
+                if row["deleted"]:
+                    raise LookupError("Импортированный чат был удалён.")
+            else:
+                connection.executemany(
+                    "INSERT INTO library_chat_turns (chat_id, request_id, payload) VALUES (?, ?, ?)",
+                    [
+                        (row["chat_id"], f"import-{index}", turn.model_dump_json())
+                        for index, turn in enumerate(turns)
+                    ],
+                )
+        return self._row_to_library_chat(row)
+
+    def update_library_chat(
+        self, chat_id: int, title: str | None, scope: LibraryChatScope | None,
+    ) -> LibraryChat:
+        with self._connect() as connection:
+            row = connection.execute(
+                """
+                UPDATE library_chats SET title = COALESCE(?, title), scope = COALESCE(?, scope),
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE chat_id = ? AND deleted = 0 RETURNING *
+                """,
+                (title, scope.model_dump_json() if scope else None, chat_id),
+            ).fetchone()
+            if row is None:
+                raise LookupError("Чат не найден.")
+        return self._row_to_library_chat(row)
+
+    def delete_library_chat(self, chat_id: int) -> None:
+        with self._connect() as connection:
+            deleted = connection.execute(
+                "UPDATE library_chats SET deleted = 1, title = '', scope = '{}' "
+                "WHERE chat_id = ? AND deleted = 0",
+                (chat_id,),
+            )
+            if not deleted.rowcount:
+                raise LookupError("Чат не найден.")
+            connection.execute("DELETE FROM library_chat_turns WHERE chat_id = ?", (chat_id,))
+
+    def get_library_chat_turn(self, chat_id: int, request_id: str) -> LibraryChatTurn | None:
+        with self._connect() as connection:
+            return self._find_library_chat_turn(connection, chat_id, request_id)
+
+    def append_library_chat_turn(
+        self, chat_id: int, request_id: str, turn: LibraryChatTurn,
+        collection_title: str | None = None, video_ids: Sequence[str] = (),
+    ) -> LibraryChatTurn:
+        with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            chat = connection.execute(
+                "SELECT 1 FROM library_chats WHERE chat_id = ? AND deleted = 0", (chat_id,),
+            ).fetchone()
+            if chat is None:
+                raise LookupError("Чат не найден.")
+            existing = self._find_library_chat_turn(connection, chat_id, request_id)
+            if existing is not None:
+                return existing
+            if collection_title:
+                turn.collection = self._save_collection(
+                    connection, collection_title, list(dict.fromkeys(video_ids)),
+                )
+                turn.answer.answer_text = f"Создал подборку «{turn.collection.title}»."
+            connection.execute(
+                "INSERT INTO library_chat_turns (chat_id, request_id, payload) VALUES (?, ?, ?)",
+                (chat_id, request_id, turn.model_dump_json()),
+            )
+            connection.execute(
+                """
+                UPDATE library_chats SET updated_at = CURRENT_TIMESTAMP,
+                    title = CASE WHEN title = 'Новый чат' AND
+                        (SELECT COUNT(*) FROM library_chat_turns WHERE chat_id = ?) = 1
+                        THEN ? ELSE title END
+                WHERE chat_id = ?
+                """,
+                (chat_id, " ".join(turn.question.split())[:72], chat_id),
+            )
+            return turn
+
+    @staticmethod
+    def _find_library_chat_turn(
+        connection: sqlite3.Connection, chat_id: int, request_id: str,
+    ) -> LibraryChatTurn | None:
+        row = connection.execute(
+            "SELECT payload FROM library_chat_turns WHERE chat_id = ? AND request_id = ?",
+            (chat_id, request_id),
+        ).fetchone()
+        return LibraryChatTurn.model_validate_json(row["payload"]) if row else None
+
+    @staticmethod
+    def _row_to_library_chat(row: sqlite3.Row) -> LibraryChat:
+        return LibraryChat(
+            chat_id=row["chat_id"], title=row["title"],
+            scope=LibraryChatScope.model_validate_json(row["scope"]),
         )
 
     def assign_topic(
@@ -394,6 +532,34 @@ class VideoLibraryRepository:
                     WHERE EXISTS (SELECT 1 FROM summaries WHERE summaries.video_id = videos.video_id AND focus = '')
                     """
                 )
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS library_chats (
+                    chat_id INTEGER PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    scope TEXT NOT NULL,
+                    import_key TEXT UNIQUE,
+                    deleted INTEGER NOT NULL DEFAULT 0,
+                    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                )
+                """
+            )
+            chat_columns = {row["name"] for row in connection.execute("PRAGMA table_info(library_chats)")}
+            if "deleted" not in chat_columns:
+                connection.execute(
+                    "ALTER TABLE library_chats ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0"
+                )
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS library_chat_turns (
+                    turn_id INTEGER PRIMARY KEY,
+                    chat_id INTEGER NOT NULL REFERENCES library_chats ON DELETE CASCADE,
+                    request_id TEXT NOT NULL,
+                    payload TEXT NOT NULL,
+                    UNIQUE (chat_id, request_id)
+                )
+                """
+            )
 
     def _row_to_video(self, row: sqlite3.Row) -> VideoMeta:
         return VideoMeta.model_validate(dict(row))

@@ -1,6 +1,6 @@
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 SummaryStatus = Literal["idle", "pending", "ready", "failed"]
@@ -88,3 +88,31 @@ class Answer(BaseModel):
     frames: list[FrameReference] = Field(default_factory=list)
     sources: list[VideoSource] = Field(default_factory=list)
     cited_text: str | None = None
+
+
+class LibraryChatScope(BaseModel):
+    collection_id: int | None = Field(default=None, ge=1)
+    video_ids: list[str] | None = None
+
+    @model_validator(mode="after")
+    def single_scope(self):
+        if self.collection_id is not None and self.video_ids is not None:
+            raise ValueError("Выберите отдельные видео или одну подборку.")
+        return self
+
+
+class LibraryChat(BaseModel):
+    chat_id: int
+    title: str
+    scope: LibraryChatScope
+
+
+class LibraryChatTurn(BaseModel):
+    question: str
+    answer: Answer
+    collection: VideoCollection | None = None
+
+
+class LibraryChatDetail(BaseModel):
+    chat: LibraryChat
+    turns: list[LibraryChatTurn]
