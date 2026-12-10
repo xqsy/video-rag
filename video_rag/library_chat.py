@@ -28,7 +28,8 @@ action: answer (ответ по содержанию), summary (получить
 video_chat (вопрос о переписке в чате конкретного видео), propose_collection (подобрать видео),
 create_collection (сохранить подборку по явной просьбе),
 browse_collections (посмотреть уже сохранённые подборки или их состав).
-По умолчанию используй answer. Выбирай create_collection только при просьбе пользователя
+По умолчанию используй answer, в том числе для вопросов о том, что показано на экране.
+Выбирай create_collection только при просьбе пользователя
 создать или сохранить подборку, включая продолжение ранее предложенной подборки. Если пользователь
 просит варианты или обсуждает возможность, используй propose_collection.
 Вопросы «есть ли у нас подборки по теме», «какие подборки есть» и «что входит в подборку»
@@ -255,6 +256,11 @@ class LibraryChatAssistant:
                 ("Переписка по видео, на которую ссылается пользователь", discussion[:4000]),
             ]
 
+        previous_moments = {}
+        if turns:
+            previous_answer = turns[-1].answer
+            for moment in (*previous_answer.sources, *previous_answer.frames):
+                previous_moments.setdefault(moment.video_id, moment.seconds)
         return (
             self.pipeline.answer_scope(
                 question,
@@ -262,6 +268,7 @@ class LibraryChatAssistant:
                 history,
                 library_search=True,
                 search_query=plan.query.strip()[:600] or (None if plan.follow_up else question),
+                previous_moments=previous_moments,
             ),
             None,
         )

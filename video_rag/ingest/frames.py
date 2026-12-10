@@ -13,6 +13,7 @@ from video_rag.config import settings
 from video_rag.generation.llm import OpenRouterLLM
 from video_rag.generation.vision import describe_frame_messages
 from video_rag.ingest.asr import TranscriptionResult, TranscriptionSegment
+from video_rag.ingest.youtube import YouTubeImportError, YouTubeSource
 from video_rag.schemas import Chunk, FrameReference, KeyFrame, VideoMeta
 
 VISUAL_CUE = re.compile(
@@ -24,7 +25,7 @@ VISUAL_CUE = re.compile(
 )
 
 
-def extract_frame(source: Path, seconds: float, target: Path, *, max_width: int = 1024) -> bool:
+def extract_frame(source: str | Path, seconds: float, target: Path, *, max_width: int = 1024) -> bool:
     target.parent.mkdir(parents=True, exist_ok=True)
     command = [
         "ffmpeg",
@@ -54,7 +55,7 @@ def extract_frame(source: Path, seconds: float, target: Path, *, max_width: int 
         if result.returncode == 0 and target.is_file() and target.stat().st_size:
             return True
     except (OSError, subprocess.TimeoutExpired) as exc:
-        logger.warning("FFmpeg snapshot failed: {}", exc)
+        logger.warning("FFmpeg snapshot at {:.3f}s failed: {}", seconds, type(exc).__name__)
     target.unlink(missing_ok=True)
     return False
 
@@ -64,25 +65,66 @@ def sample_chat_frames(
     anchor: float,
     sequence: bool,
     prefer_after: bool = False,
+    *,
+    from_end: bool = False,
+    youtube: YouTubeSource | None = None,
 ) -> list[tuple[FrameReference, Path]]:
-    if not video.source_path:
-        return []
-    offsets = (0.8, 3.2, 5.6) if prefer_after else (-0.5, 2.0, 4.5)
-    if not sequence:
+    if from_end:
+        window = min(40, anchor)
+        offsets = (-window, -window / 2, -min(2, window / 4))
+    elif sequence:
+        offsets = (0.8, 3.2, 5.6) if prefer_after else (-0.5, 2.0, 4.5)
+    else:
         offsets = (0.5,)
+    return sample_frames_at(video, [anchor + offset for offset in offsets], youtube=youtube)
+
+
+def sample_frames_at(
+    video: VideoMeta, timestamps: Sequence[float], *, youtube: YouTubeSource | None = None,
+) -> list[tuple[FrameReference, Path]]:
+    source = Path(video.source_path) if video.source_path and Path(video.source_path).is_file() else None
     samples = []
-    for seconds in sorted({max(0, round(anchor + offset, 3)) for offset in offsets}):
+    for seconds in sorted({max(0, round(timestamp, 3)) for timestamp in timestamps}):
+        if source is None and video.duration_seconds and seconds >= video.duration_seconds:
+            continue
         frame_id = f"chat-{round(seconds * 1000):012d}"
         path = (settings.frames_dir / video.video_id / f"{frame_id}.jpg").resolve()
-        if not path.is_file():
-            temporary = path.with_name(f"sample-{uuid4().hex}.jpg")
-            if not extract_frame(Path(video.source_path), seconds, temporary):
-                continue
-            temporary.replace(path)
         samples.append(
             (FrameReference(frame_id=frame_id, video_id=video.video_id, seconds=seconds), path)
         )
-    return samples
+
+    pending = [(frame, path) for frame, path in samples if not path.is_file()]
+    if source:
+        for frame, path in pending:
+            _save_chat_frame(source, frame.seconds, path)
+    elif pending and youtube and video.youtube_id:
+        sections = _sections_for_frames([frame.seconds for frame, _ in pending])
+        try:
+            with youtube.frame_sections(video.youtube_id, sections) as clips:
+                for clip, start, end in clips:
+                    for frame, path in pending:
+                        if start <= frame.seconds < end and not path.is_file():
+                            _save_chat_frame(clip, frame.seconds - start, path)
+        except YouTubeImportError as exc:
+            logger.warning("Could not get YouTube sections for {}: {}", video.youtube_id, exc)
+    return [(frame, path) for frame, path in samples if path.is_file()]
+
+
+def _sections_for_frames(timestamps: Sequence[float]) -> list[tuple[float, float]]:
+    sections: list[tuple[float, float]] = []
+    for seconds in timestamps:
+        start, end = max(0, seconds - 0.25), seconds + 0.75
+        if sections and end - sections[-1][0] <= 6:
+            sections[-1] = (sections[-1][0], end)
+        else:
+            sections.append((start, end))
+    return sections
+
+
+def _save_chat_frame(source: Path, seconds: float, path: Path) -> None:
+    temporary = path.with_name(f"sample-{uuid4().hex}.jpg")
+    if extract_frame(source, seconds, temporary, max_width=1920):
+        temporary.replace(path)
 
 
 def _candidate_frames(

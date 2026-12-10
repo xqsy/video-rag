@@ -714,18 +714,15 @@ function renderChat() {
       const text = item.citedText || item.content;
       const body = text.replace(/\r?\n\r?\nТаймкоды: (?:\[(?:\d{2,}:)?\d{2}:\d{2}\][ \t]*)+$/, "");
       const sources = item.sources || [];
+      const citations = body === text ? (item.citations || []) : [];
       const timecodeOptions = { videoId: video?.video_id || item.videoId, sources, bare: true };
       renderMarkdown(content, body);
-      let linked = linkTimecodes(content, timecodeOptions);
-      if (!linked && body !== text) {
-        renderMarkdown(content, text);
-        linked = linkTimecodes(content, timecodeOptions);
-      }
-      if (!linked && !item.citedText && (sources.length || item.citations?.length)) {
+      const linked = linkTimecodes(content, timecodeOptions);
+      if (!linked && !item.citedText && (sources.length || citations.length)) {
         const moments = document.createElement("p");
         moments.append("Моменты в видео ");
         const buttons = sources.length ? sources.map(sourceButton)
-          : item.citations.map((citation) => timecodeButton(citation, timecodeOptions.videoId));
+          : citations.map((citation) => timecodeButton(citation, timecodeOptions.videoId));
         buttons.forEach((button) => moments.append(button, " "));
         content.append(moments);
       }

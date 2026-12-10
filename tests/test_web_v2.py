@@ -2,17 +2,21 @@ import shutil
 import subprocess
 import wave
 from concurrent.futures import ThreadPoolExecutor
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import import_module
 from io import BytesIO
 from pathlib import Path
-from threading import Event
+from threading import Event, Thread
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
+from yt_dlp import YoutubeDL
 
 from video_rag.config import settings
+from video_rag.generation.llm import OpenRouterLLM
 from video_rag.ingest.asr import TranscriptionResult, TranscriptionSegment
-from video_rag.ingest.youtube import YouTubeSource
+from video_rag.ingest.youtube import FRAME_VIDEO_FORMAT, YouTubeImportError, YouTubeSource
 from video_rag.library_chat import CollectionDraft
 from video_rag.pipeline import VideoRAGPipeline
 from video_rag.retrieval.dense import DenseRetriever
@@ -413,37 +417,47 @@ def test_vision_error_keeps_speech_and_key_frame(library, map_payload, monkeypat
     assert not service.retriever.retrieve_frames("Лесная", video_id)
 
 
-def test_visual_chat_routes_speech_images_and_follow_up(library, map_payload, monkeypatch):
+@pytest.mark.parametrize("vision_model", [None, "fixture-vision"])
+def test_visual_chat_routes_speech_images_and_follow_up(library, map_payload, monkeypatch, vision_model):
     client, service = library
     service.transcriber.text = "Посмотрите на карту."
     # Build a key frame locally before enabling the model for chat.
-    monkeypatch.setattr(settings, "openrouter_vision_model", None)
     video_id = client.post("/api/videos/batch", files=[("files", ("map.mp4", map_payload))]).json()[
         0
     ]["video_id"]
     assert service.process_next_job()
-    monkeypatch.setattr(settings, "openrouter_vision_model", "fixture-vision")
+    primary_model = "fixture-primary"
+    monkeypatch.setattr(settings, "openrouter_model", primary_model)
+    monkeypatch.setattr(settings, "openrouter_vision_model", vision_model)
     sent = []
 
-    class RoutingLLM:
-        def generate(self, messages, model=None, temperature=0.2, max_tokens=1200, *, reasoning_effort=None):
-            sent.append((model, messages))
-            prompt = messages[-1]["content"]
-            if model:
-                images = [item for item in prompt if item["type"] == "image_url"]
-                assert "Посмотрите на карту." in prompt[0]["text"] or len(images) == 3
-                if len(images) == 3:
-                    return (
-                        "На кадрах остаётся красная линия. Дальнейший маршрут не показан [00:01]."
-                    )
-                return "Видна красная линия [00:01]. Название прочесть нельзя."
-            if "после этого" in prompt:
-                return "[[СЕРИЯ]]"
-            if "какого цвета" in prompt:
-                return "[[КАДР 00:01]]"
-            return "Попросили посмотреть на карту [00:01]."
+    def route(model, messages):
+        sent.append((model, messages))
+        prompt = messages[-1]["content"]
+        if isinstance(prompt, list):
+            assert model == (vision_model or primary_model)
+            images = [item for item in prompt if item["type"] == "image_url"]
+            assert len(images) in (1, 3)
+            assert "Посмотрите на карту." in prompt[0]["text"] or len(images) == 3
+            if len(images) == 3:
+                return "На кадрах остаётся красная линия. Дальнейший маршрут не показан [00:01]."
+            return "Видна красная линия [00:01]. Название прочесть нельзя."
+        assert model == primary_model
+        if "[[КАДР S1]]" in messages[0]["content"]:
+            return "По одной речи цвет не определить.\n\n[[КАДР S1]]"
+        if "после этого" in prompt:
+            return "По одной речи дальнейшее действие не определить.\n\n[[СЕРИЯ 00:01]]"
+        if "какого цвета" in prompt:
+            return "[[КАДР 00:01]]"
+        return "Попросили посмотреть на карту [00:01]."
 
-    pipeline = VideoRAGPipeline(llm=RoutingLLM(), library=service)
+    def complete(*, model, messages, **kwargs):
+        message = SimpleNamespace(content=route(model, messages))
+        return SimpleNamespace(choices=[SimpleNamespace(finish_reason="stop", message=message)])
+
+    llm = OpenRouterLLM(api_key="test-key")
+    monkeypatch.setattr(llm, "_create_completion", complete)
+    pipeline = VideoRAGPipeline(llm=llm, library=service)
     monkeypatch.setattr(web, "get_pipeline", lambda: pipeline)
 
     def ask(question, history=None):
@@ -470,6 +484,8 @@ def test_visual_chat_routes_speech_images_and_follow_up(library, map_payload, mo
         "А что произошло после этого?", [{"question": question, "answer": still["answer_text"]}]
     )
     assert [item["seconds"] for item in follow_up["frames"]] == [1.8, 4.2, 6.6]
+    assert follow_up["answer_text"].startswith("На кадрах остаётся красная линия.")
+    assert "[[СЕРИЯ" not in follow_up["answer_text"]
     parts = sent[-1][1][-1]["content"]
     assert [item["text"] for item in parts[1::2]] == [
         "Кадр [00:01]",
@@ -478,6 +494,333 @@ def test_visual_chat_routes_speech_images_and_follow_up(library, map_payload, mo
     ]
     for frame in follow_up["frames"]:
         assert client.get(f"/api/videos/{video_id}/frames/{frame['frame_id']}").status_code == 200
+
+    scoped = client.post(
+        "/api/chat/answer", json={"video_ids": [video_id], "question": question},
+    )
+    assert scoped.status_code == 200
+    [frame] = scoped.json()["frames"]
+    assert frame["seconds"] == 1.7
+    assert "[[КАДР" not in scoped.json()["answer_text"]
+
+
+@pytest.mark.parametrize("has_hls", [True, False])
+def test_youtube_frame_format_prefers_hls_when_offered(has_hls):
+    formats = [{
+        "format_id": "progressive", "url": "https://video.example.invalid/full.mp4", "protocol": "https",
+        "vcodec": "avc1", "acodec": "none", "ext": "mp4", "height": 1080,
+    }]
+    if has_hls:
+        formats.append({
+            "format_id": "hls", "url": "https://video.example.invalid/index.m3u8", "protocol": "m3u8_native",
+            "vcodec": "avc1", "acodec": "mp4a", "ext": "mp4", "height": 720,
+        })
+    metadata = {"id": "fixture", "title": "Video", "formats": formats}
+    with YoutubeDL({"format": FRAME_VIDEO_FORMAT, "quiet": True}) as downloader:
+        selected = downloader.process_ie_result(metadata, download=False)
+    assert selected["format_id"] == ("hls" if has_hls else "progressive")
+
+
+@pytest.fixture
+def map_stream(map_payload):
+    class VideoHandler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            requested_range = self.headers.get("Range")
+            start, end = 0, len(map_payload) - 1
+            if requested_range:
+                before, _, after = requested_range.removeprefix("bytes=").partition("-")
+                start = int(before)
+                if after:
+                    end = min(end, int(after))
+            self.send_response(206 if requested_range else 200)
+            self.send_header("Content-Type", "video/mp4")
+            self.send_header("Content-Length", str(end - start + 1))
+            self.send_header("Accept-Ranges", "bytes")
+            if requested_range:
+                self.send_header("Content-Range", f"bytes {start}-{end}/{len(map_payload)}")
+            self.end_headers()
+            self.wfile.write(map_payload[start:end + 1])
+
+        def log_message(self, format, *args):
+            pass
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), VideoHandler) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield f"http://127.0.0.1:{server.server_port}/map.mp4"
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def test_chat_reads_youtube_frames_on_request_without_automatic_citations(
+    library, map_payload, map_stream, monkeypatch,
+):
+    client, service = library
+    source_id = client.post("/api/videos/batch", files=[("files", ("screen.mp4", map_payload))]).json()[
+        0
+    ]["video_id"]
+    assert service.process_next_job()
+    video = service.get_video(source_id)
+    service.repository.upsert_video(video.model_copy(update={
+        "source_path": "", "youtube_id": "abcdefghijk", "duration_seconds": 8,
+    }))
+
+    lookups = []
+    downloads = []
+    clip_paths = []
+    block_stream = False
+    native_download = service.youtube._download_frame_sections
+
+    class MetadataClient:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            pass
+
+        def extract_info(self, url, *, download, process):
+            assert not download and not process
+            lookups.append(url)
+            return {
+                "id": "abcdefghijk", "title": "screen", "duration": 8,
+                "extractor": "youtube", "webpage_url": url,
+                "formats": [{
+                    "format_id": "fixture", "url": map_stream, "protocol": "http",
+                    "ext": "mp4", "vcodec": "avc1", "acodec": "none", "height": 180,
+                }],
+            }
+
+    def download_sections(info, ranges, target):
+        downloads.append([(item["start_time"], item["end_time"]) for item in ranges])
+        if block_stream:
+            raise YouTubeImportError("Поток недоступен.")
+        native_download(info, ranges, target)
+        clip_paths.extend(target.glob("*.mp4"))
+
+    monkeypatch.setattr(service.youtube, "_client", MetadataClient)
+    monkeypatch.setattr(service.youtube, "_download_frame_sections", download_sections)
+    monkeypatch.setattr("video_rag.ingest.youtube.FRAME_VIDEO_FORMAT", "best[protocol=http]")
+
+    class ScreenLLM:
+        def generate(self, messages, **kwargs):
+            content = messages[-1]["content"]
+            if isinstance(content, str):
+                assert "Вопрос пользователя: привет" in content
+                return "Здравствуйте! Чем помочь по видео?"
+            images = [item for item in content if item["type"] == "image_url"]
+            assert images and all(item["image_url"]["url"].startswith("data:image/jpeg;base64,/9j/")
+                                  for item in images)
+            return "Переписанный текст."
+
+    pipeline = VideoRAGPipeline(llm=ScreenLLM(), library=service)
+    monkeypatch.setattr(web, "get_pipeline", lambda: pipeline)
+
+    def ask(question, history=()):
+        response = client.post("/api/chat/answer", json={
+            "video_id": source_id, "question": question, "history": history,
+        })
+        assert response.status_code == 200
+        return response.json()
+
+    greeting = ask("привет")
+    assert not greeting["citations"] and not greeting["frames"] and not lookups
+    question = "Можешь отправить код, который получился в конце урока?"
+    final = ask(question)
+    assert [frame["seconds"] for frame in final["frames"]] == [0, 4, 6]
+    assert not final["citations"]
+    retry = ask("А ты можешь прочитать их с кадров?", [{"question": question, "answer": "Проверь [00:01]."}])
+    assert retry["frames"] == final["frames"]
+
+    slide = ask("Как подписаны оси графика на экране в 00:02?")
+    assert [frame["seconds"] for frame in slide["frames"]] == [1.5, 4, 6.5]
+    assert lookups == ["https://www.youtube.com/watch?v=abcdefghijk"]
+    assert downloads == [[(0, 4.75), (5.75, 6.75)], [(1.25, 7.25)]]
+    assert len(clip_paths) == 3 and all(not Path(path).exists() for path in clip_paths)
+
+    block_stream = True
+    missing = ask("Что видно на кадре в 00:03?")
+    assert "Добавить исходный файл" in missing["answer_text"]
+    assert not missing["frames"] and not missing["citations"]
+    assert not ask("Что видно на кадре в 00:05?")["frames"]
+    assert len(lookups) == 1 and len(downloads) == 3
+
+
+def test_visual_search_reaches_new_timestamps_in_both_chat_modes(library, map_payload, monkeypatch):
+    client, service = library
+    videos = {}
+    for title, speech in (
+        ("water.mp4", "Посмотрите на карту. Сначала показана симуляция."),
+        ("rope.mp4", "Разбор ограничений и расчёта движения."),
+    ):
+        service.transcriber.text = speech
+        [upload] = client.post("/api/videos/batch", files=[("files", (title, map_payload))]).json()
+        assert service.process_next_job()
+        video = service.get_video(upload["video_id"])
+        service.repository.upsert_video(video.model_copy(update={"duration_seconds": 8}))
+        videos[title] = video.video_id
+
+    class VisualSearchLLM:
+        def __init__(self):
+            self.single_attempts = 0
+
+        def generate(self, messages, **kwargs):
+            prompt = messages[-1]["content"]
+            if isinstance(prompt, str):
+                if "Каталог видео:" in prompt:
+                    return '{"action":"answer"}'
+                if "[[КАДР S1]]" in messages[0]["content"]:
+                    follow_up = "Вопрос пользователя: А что показали после этого?" in prompt
+                    title = "rope.mp4" if follow_up else "water.mp4"
+                    block = prompt.split(f"Видео «{title}»\n", 1)[1]
+                    command = "СЕРИЯ" if follow_up else "КАДР"
+                    return f"[[{command} {block.split()[0].strip('[]')}]]"
+                return "[[КАДР 00:01]]"
+
+            timeline = prompt[0]["text"]
+            shots = [part["text"] for part in prompt[1:] if part["type"] == "text"]
+            if "«rope.mp4»" in timeline:
+                if shot := next((line for line in shots if "[00:07]" in line), ""):
+                    assert "Разбор ограничений и расчёта движения" in timeline
+                    return f"На новом кадре виден редактор [{shot.split()[0].strip('[]')}]."
+                target = next(line for line in timeline.splitlines() if "«rope.mp4» ·" in line)
+                return f"На первом кадре только симуляция.\n[[ПОИСК {target.split()[0].strip('[]')} 00:07]]"
+
+            assert "Сначала показана симуляция" in timeline
+            assert "[V2]" not in timeline
+            self.single_attempts += 1
+            if self.single_attempts == 1:
+                return "[[ПОИСК V2 00:07]]"
+            if self.single_attempts == 2:
+                assert "вне области поиска" in timeline
+                return "[[ПОИСК V1 00:01 00:06 99:59]]"
+            assert shots == ["Кадр [00:01]", "Кадр [00:06]"]
+            return "На новом кадре виден редактор [00:06]."
+
+    llm = VisualSearchLLM()
+    pipeline = VideoRAGPipeline(llm=llm, library=service)
+    monkeypatch.setattr(web, "get_pipeline", lambda: pipeline)
+    question = "Есть ли в записи фрагмент с исходниками симуляции?"
+    single = client.post("/api/chat/answer", json={"video_id": videos["water.mp4"], "question": question})
+    assert single.status_code == 200
+    [frame] = single.json()["frames"]
+    assert (frame["seconds"], frame["video_id"]) == (6, videos["water.mp4"])
+    assert single.json()["citations"] == ["00:06"]
+    assert llm.single_attempts == 3
+
+    chat_id = client.post("/api/library/chats", json={"title": "Симуляции"}).json()["chat_id"]
+    turn = client.post(f"/api/library/chats/{chat_id}/turns", json={
+        "question": question, "request_id": "8" * 32,
+    })
+    assert turn.status_code == 200
+    answer = turn.json()["answer"]
+    assert answer["answer_text"] == "На новом кадре виден редактор."
+    [frame] = answer["frames"]
+    [source] = answer["sources"]
+    assert (frame["seconds"], frame["video_id"]) == (7, videos["rope.mp4"])
+    assert source["frame_id"] == frame["frame_id"]
+
+    follow_up = client.post(f"/api/library/chats/{chat_id}/turns", json={
+        "question": "А что показали после этого?", "request_id": "9" * 32,
+    })
+    assert follow_up.status_code == 200
+    [next_frame] = follow_up.json()["answer"]["frames"]
+    assert (next_frame["seconds"], next_frame["video_id"]) == (7.8, videos["rope.mp4"])
+
+
+def test_what_is_shown_triggers_frame_search_even_without_routing_marker(library, map_payload, monkeypatch):
+    client, service = library
+    [upload] = client.post("/api/videos/batch", files=[("files", ("rope.mp4", map_payload))]).json()
+    assert service.process_next_job()
+    video_id = upload["video_id"]
+    video = service.get_video(video_id)
+    service.repository.upsert_video(video.model_copy(update={"duration_seconds": 8}))
+
+    class RefusingTextLLM:
+        def generate(self, messages, **kwargs):
+            prompt = messages[-1]["content"]
+            if isinstance(prompt, str):
+                if "Каталог видео:" in prompt:
+                    return '{"action":"answer"}'
+                return "Показан ли код на экране, по расшифровке подтвердить нельзя."
+            shots = [part["text"] for part in prompt[1:] if part["type"] == "text"]
+            if not any("[00:07]" in shot for shot in shots):
+                return "[[ПОИСК V1 00:07]]"
+            return "На кадре виден редактор кода."
+
+    pipeline = VideoRAGPipeline(llm=RefusingTextLLM(), library=service)
+    monkeypatch.setattr(web, "get_pipeline", lambda: pipeline)
+    question = "а в видео показывается код физики веревки? если да то можешь отправить его в чат"
+    single = client.post("/api/chat/answer", json={"video_id": video_id, "question": question})
+    assert single.status_code == 200
+    assert single.json()["answer_text"] == "На кадре виден редактор кода."
+    assert [frame["seconds"] for frame in single.json()["frames"]] == [7]
+
+    chat_id = client.post("/api/library/chats", json={"title": "Симуляции"}).json()["chat_id"]
+    turn = client.post(f"/api/library/chats/{chat_id}/turns", json={
+        "question": question, "request_id": "a" * 32,
+    })
+    assert turn.status_code == 200
+    answer = turn.json()["answer"]
+    assert answer["answer_text"] == "На кадре виден редактор кода."
+    assert [frame["seconds"] for frame in answer["frames"]] == [7]
+
+
+@pytest.mark.parametrize("remote_count", [0, 1, 2])
+def test_final_code_checks_each_relevant_lesson(library, map_payload, monkeypatch, remote_count):
+    client, service = library
+    local_ids = set()
+    remote_ids = []
+    remote_titles = []
+    for index, youtube_id in enumerate(("abcdefghijk", "lmnopqrstuv")):
+        title = f"Изучение C# - Урок {index + 1}.mp4"
+        [upload] = client.post("/api/videos/batch", files=[("files", (title, map_payload))]).json()
+        assert service.process_next_job()
+        video = service.get_video(upload["video_id"])
+        updates = {"duration_seconds": 8}
+        if index < remote_count:
+            updates.update(source_path="", youtube_id=youtube_id)
+            remote_ids.append(youtube_id)
+            remote_titles.append(video.title)
+        else:
+            local_ids.add(video.video_id)
+        service.repository.upsert_video(video.model_copy(update=updates))
+
+    stream_attempts = []
+
+    def blocked(youtube_id, sections):
+        stream_attempts.append(youtube_id)
+        raise YouTubeImportError("Поток недоступен.")
+
+    monkeypatch.setattr(service.youtube, "frame_sections", blocked)
+
+    class FinalCodeLLM:
+        def generate(self, messages, **kwargs):
+            prompt = messages[-1]["content"]
+            if isinstance(prompt, str):
+                if "Каталог видео:" in prompt:
+                    return '{"action":"answer","videos":[1,2]}'
+                return "В расшифровках нет полного итогового кода."
+            shots = [part["text"].split()[-1] for part in prompt[1:] if part["type"] == "text"]
+            assert shots == ["[00:00]", "[00:04]", "[00:06]"] * len(local_ids)
+            return "Проверены финальные кадры доступных уроков."
+
+    pipeline = VideoRAGPipeline(llm=FinalCodeLLM(), library=service)
+    monkeypatch.setattr(web, "get_pipeline", lambda: pipeline)
+    chat_id = client.post("/api/library/chats", json={"title": "Уроки C#"}).json()["chat_id"]
+    question = "а вот у нас есть видео по обучению C#, можешь предоставить мне итоговый код уроков?"
+    response = client.post(f"/api/library/chats/{chat_id}/turns", json={
+        "question": question, "request_id": "b" * 32,
+    })
+    assert response.status_code == 200
+    answer = response.json()["answer"]
+    assert {frame["video_id"] for frame in answer["frames"]} == local_ids
+    assert "В расшифровках нет полного итогового кода." not in answer["answer_text"]
+    assert sorted(stream_attempts) == sorted(remote_ids)
+    if remote_ids:
+        assert "Не удалось получить кадры с YouTube" in answer["answer_text"]
+        assert all(title in answer["answer_text"] for title in remote_titles)
 
 
 def test_search_library_and_saved_scope(library, wav_payload):
