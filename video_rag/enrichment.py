@@ -5,6 +5,7 @@ from contextlib import AbstractContextManager
 from threading import Lock
 
 from video_rag.generation.llm import OpenRouterLLM
+from video_rag.generation.summary_prompts import has_summary_content
 from video_rag.generation.topics import classify_topic, is_video_title_topic, normalize_topic_title
 from video_rag.schemas import VideoCollection, VideoMeta
 from video_rag.storage.media import MediaFiles
@@ -83,18 +84,19 @@ class VideoEnrichment:
                 ):
                     raise ValueError("Видео изменилось. Попробуйте ещё раз.")
                 saved = self.repository.get_summary(video_id)
-                if saved and not refresh:
+                if saved and not refresh and has_summary_content(saved):
                     self.repository.set_summary_status(video_id, "ready")
                     return saved
                 self.repository.set_summary_status(video_id, "pending")
             try:
                 summary = (summarize or self._summarize)(video_id)
-                if not summary.strip():
+                if not has_summary_content(summary):
                     raise RuntimeError("Конспект пуст.")
             except Exception:
                 with self._job_lock:
                     if self._summary_is_current(video):
-                        self.repository.set_summary_status(video_id, "ready" if saved else "failed")
+                        status = "ready" if saved and has_summary_content(saved) else "failed"
+                        self.repository.set_summary_status(video_id, status)
                 raise
             with self._job_lock:
                 if not self._summary_is_current(video):

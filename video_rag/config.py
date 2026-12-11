@@ -33,8 +33,8 @@ class Settings(BaseSettings):
     answer_max_tokens: int = 1600
     library_chat_answer_max_tokens: int = Field(default=3200, ge=500)
     library_chat_history_turns: int = Field(default=8, ge=2, le=20)
-    summary_chunk_max_tokens: int = 1800
-    summary_reduce_max_tokens: int = 3200
+    summary_chunk_max_tokens: int = 4000
+    summary_reduce_max_tokens: int = 10000
     citation_score_threshold: float = 0.5
     retrieval_top_k: int = 5
     retrieval_history_turns: int = 3

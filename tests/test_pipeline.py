@@ -1,3 +1,5 @@
+from unittest.mock import Mock
+
 import pytest
 
 from video_rag.config import settings
@@ -104,13 +106,40 @@ def test_pipeline_summarize_uses_full_video_chunks() -> None:
     assert "## Таймлайн" in summary
     assert "## Тезисы\n- Итог" in summary
     assert "[00:10-00:20]" in summary
-    assert [call["reasoning_effort"] for call in llm.calls] == ["low"]
+    assert [call["reasoning_effort"] for call in llm.calls] == ["none"]
 
 
-def test_pipeline_uses_high_reasoning_for_the_final_summary_of_multiple_groups(monkeypatch) -> None:
+def test_pipeline_uses_reasoning_only_to_merge_partial_summaries(monkeypatch) -> None:
     monkeypatch.setattr(settings, "summary_group_size", 1)
     llm = FakeLLM()
     summary = VideoRAGPipeline(retriever=FakeRetriever(), llm=llm).summarize("video-1")
 
     assert "Финальный итог" in summary
-    assert [call["reasoning_effort"] for call in llm.calls] == ["low", "low", "low", "high"]
+    assert [call["reasoning_effort"] for call in llm.calls] == ["none", "none", "none", "low"]
+
+
+def test_pipeline_recovers_from_empty_group_and_empty_merge(monkeypatch) -> None:
+    monkeypatch.setattr(settings, "summary_group_size", 2)
+    llm = Mock()
+    llm.generate.side_effect = [
+        "## Тезисы\n- Не указано.\n## Таймлайн\n- Не указано.",
+        "## Тезисы\n- Первый тезис.\n## Таймлайн\n- [00:01] Вступление.",
+        "## Тезисы\n- Второй тезис.\n## Таймлайн\n- [00:20] Итог.",
+        "## Тезисы\n- Содержательных тезисов не зафиксировано.\n"
+        "## Решения\n- Содержательных решений не зафиксировано.\n"
+        "## Таймлайн\n- Содержательных отметок по времени не зафиксировано.",
+    ]
+
+    summary = VideoRAGPipeline(retriever=FakeRetriever(), llm=llm).summarize("video-1")
+
+    assert summary == (
+        "## Тезисы\n- Первый тезис.\n- Второй тезис.\n\n"
+        "## Решения\n- Не указано.\n\n"
+        "## Таймлайн\n- [00:01] Вступление.\n- [00:20] Итог."
+    )
+    first, retry, second, merge = [call.kwargs for call in llm.generate.call_args_list]
+    assert "Intro" in first["messages"][-1]["content"]
+    assert "Intro" in retry["messages"][-1]["content"]
+    assert retry["reasoning_effort"] == "none"
+    assert "Decision" in second["messages"][-1]["content"]
+    assert merge["reasoning_effort"] == "low"

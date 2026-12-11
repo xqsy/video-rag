@@ -169,3 +169,25 @@ def test_upload_prepares_summary_topic_and_preview(library, map_payload, monkeyp
     assert preview.headers["content-type"] == "image/jpeg"
     assert preview.content.startswith(b"\xff\xd8")
     assert client.get(preview_url).content == preview.content
+
+
+def test_summary_refresh_preserves_existing_summary_when_model_has_no_content(library, monkeypatch):
+    client, service = library
+    video_id = "review"
+    service.repository.upsert_video(
+        VideoMeta(video_id=video_id, source_path="", title="Code Review", status="indexed")
+    )
+    existing = "## Тезисы\n- Агенты проверяют код.\n\n## Решения\n- Не указано."
+    service.repository.save_summary(video_id, existing)
+    monkeypatch.setattr(
+        VideoRAGPipeline,
+        "summarize",
+        lambda _pipeline, _video_id: "## Тезисы\n- Нет данных.\n## Таймлайн\n- Не указано.",
+    )
+    url = f"/api/videos/{video_id}/summary"
+
+    response = client.post(url)
+
+    assert response.status_code == 500
+    assert client.get(url).json()["summary"] == existing
+    assert service.get_video(video_id).summary_status == "ready"

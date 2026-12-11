@@ -35,7 +35,11 @@ SUMMARY_NOISE_PATTERNS = (
     re.compile(r"\(?context\s+cuts\s+off\)?", re.IGNORECASE),
     re.compile(r"\(?context\s+ends\s+abruptly\)?", re.IGNORECASE),
 )
-SUMMARY_EMPTY_VALUES = {"none", "null", "n/a", "na", "nil"}
+SUMMARY_EMPTY_VALUES = re.compile(
+    r"none|null|n/a|na|nil|не указано|нет данных|данные отсутствуют|"
+    r"содержательных (?:тезисов|решений|отметок по времени) не зафиксировано",
+    re.IGNORECASE,
+)
 
 
 def render_chunk_context(chunks: Sequence[Chunk]) -> str:
@@ -115,14 +119,14 @@ def _clean_summary_line(line: str, section_title: str, response_language: str) -
     cleaned = re.sub(r"\s+([,.;:])", r"\1", cleaned)
     cleaned = re.sub(r"([,.;:]){2,}", r"\1", cleaned)
     cleaned = cleaned.strip()
-    if cleaned.lower() in SUMMARY_EMPTY_VALUES:
+    if SUMMARY_EMPTY_VALUES.fullmatch(cleaned.rstrip(".!?")):
         return ""
     if not cleaned or re.fullmatch(r"[-—.,;:()\s]+", cleaned):
         return ""
     return f"- {cleaned}" if had_bullet else cleaned
 
 
-def normalize_summary_structure(text: str, response_language: str = "русском") -> str:
+def _summary_sections(text: str, response_language: str) -> dict[str, list[str]]:
     stripped = text.strip()
     sections: dict[str, list[str]] = {title: [] for title in SUMMARY_SECTION_TITLES}
     current_section = "Тезисы"
@@ -142,19 +146,28 @@ def normalize_summary_structure(text: str, response_language: str = "русск�
                 continue
             sections[current_section].append(content.rstrip())
 
-    if not stripped:
-        sections["Тезисы"].append("- Нет данных.")
-
-    blocks: list[str] = []
-    for title in SUMMARY_SECTION_TITLES:
-        body_lines = [
+    return {
+        title: [
             cleaned
-            for line in sections[title]
+            for line in lines
             if (cleaned := _clean_summary_line(line, title, response_language))
         ]
-        body = "\n".join(body_lines).strip() or "- Не указано."
-        blocks.append(f"## {title}\n{body}")
-    return "\n\n".join(blocks)
+        for title, lines in sections.items()
+    }
+
+
+def has_summary_content(text: str) -> bool:
+    return any(_summary_sections(text, "русском").values())
+
+
+def normalize_summary_structure(text: str, response_language: str = "русском") -> str:
+    sections = _summary_sections(text, response_language)
+    if not text.strip():
+        sections["Тезисы"].append("- Нет данных.")
+    return "\n\n".join(
+        f"## {title}\n" + ("\n".join(lines) or "- Не указано.")
+        for title, lines in sections.items()
+    )
 
 
 def build_summary_messages(context: str) -> list[dict[str, str]]:
