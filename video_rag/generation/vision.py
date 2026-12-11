@@ -45,6 +45,9 @@ DISPLAYED_CONTENT = re.compile(
     r"\b(?:показ(?:ыва|ан|ал|ат)\w*|демонстрир\w*|видно|виден|видна|видны|shown|displayed|visible)\b",
     re.IGNORECASE,
 )
+UNSPOKEN_CONTENT = re.compile(
+    r"\bне\s+(?:озвучива|проговарива|зачитыва|произноси)\w*\b", re.IGNORECASE,
+)
 FINAL_RESULT = re.compile(r"\b(?:получил(?:ся|ось|ась|ись)|как выглядит|what (?:it )?looked like)\b", re.IGNORECASE)
 FINAL_VISUAL_ARTIFACT = re.compile(
     r"\b(?:итогов|финальн|окончательн)\w+\s+(?:(?:вариант|верси)\w*\s+)?"
@@ -136,7 +139,9 @@ def render_visual_timeline(segments: Sequence[TranscriptionSegment]) -> str:
 def direct_visual_request(question: str, previous_question: str) -> tuple[float | None, bool] | None:
     final_artifact = FINAL_VISUAL_ARTIFACT.search(question)
     at_end = bool(VIDEO_END.search(question) or final_artifact)
-    asks_what_is_shown = VIDEO_REFERENCE.search(question) and DISPLAYED_CONTENT.search(question)
+    asks_what_is_shown = VIDEO_REFERENCE.search(question) and (
+        DISPLAYED_CONTENT.search(question) or UNSPOKEN_CONTENT.search(question)
+    )
     if not (VISUAL_SOURCE.search(question) or asks_what_is_shown or final_artifact
             or (at_end and FINAL_RESULT.search(question))):
         return None

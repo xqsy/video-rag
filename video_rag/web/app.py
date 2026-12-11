@@ -9,20 +9,23 @@ from pathlib import Path
 import re
 from sqlite3 import IntegrityError
 from threading import Event, Thread
+from typing import Annotated
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
-from fastapi.responses import FileResponse, RedirectResponse, Response
+from fastapi import FastAPI, File, Form, Header, HTTPException, UploadFile
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from loguru import logger
 
+from video_rag.config import settings
 from video_rag.generation.citations import parse_timecode
+from video_rag.generation.prompts import video_chat_history
 from video_rag.ingest.asr import ASRProfile
 from video_rag.ingest.youtube import parse_youtube_id
 from video_rag.library_chat import LibraryChatAssistant
 from video_rag.pipeline import VideoRAGPipeline
 from video_rag.schemas import (
-    FrameReference, LibraryChat, LibraryChatDetail, LibraryChatScope, LibraryChatTurn,
+    ChatTurn, FrameReference, LibraryChat, LibraryChatDetail, LibraryChatScope, LibraryChatTurn,
     VideoCollection, VideoMeta, VideoSource,
 )
 from video_rag.services import VideoLibraryService
@@ -147,12 +150,24 @@ class LibraryChatImport(LibraryChatUpdate):
     turns: list[LibraryChatTurn] = Field(min_length=1)
 
 
-class LibraryChatQuestion(BaseModel):
+VIDEO_CHAT_PROFILE_HEADER = Header(alias="X-Video-Chat-Profile", pattern=r"^[a-f0-9]{32}$")
+VideoChatProfile = Annotated[str, VIDEO_CHAT_PROFILE_HEADER]
+OptionalVideoChatProfile = Annotated[str | None, VIDEO_CHAT_PROFILE_HEADER]
+
+
+class VideoChatQuestion(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)
 
-    question: str = Field(min_length=1, max_length=8000)
+    question: str = Field(min_length=1, max_length=4000)
     request_id: str = Field(pattern=r"^[a-f0-9]{32}$")
-    video_chats: dict[str, list[HistoryTurn]] = Field(default_factory=dict)
+
+
+class LibraryChatQuestion(VideoChatQuestion):
+    question: str = Field(min_length=1, max_length=8000)
+
+
+class VideoChatImport(BaseModel):
+    turns: list[ChatTurn] = Field(min_length=1)
 
 
 def parse_language(value: str) -> str | None:
@@ -173,8 +188,12 @@ def get_pipeline() -> VideoRAGPipeline:
 
 
 @app.get("/")
-def index() -> FileResponse:
-    return FileResponse(STATIC_DIR / "index.html")
+def index() -> HTMLResponse:
+    html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+    for script in ("library-chat.js", "app.js"):
+        version = sha256((STATIC_DIR / script).read_bytes()).hexdigest()[:12]
+        html = html.replace(f'src="/static/{script}"', f'src="/static/{script}?v={version}"')
+    return HTMLResponse(html, headers={"Cache-Control": "no-store"})
 
 
 @app.get("/api/videos", response_model=list[VideoMeta])
@@ -421,6 +440,71 @@ def search_library(request: LibrarySearchRequest) -> list[VideoSource]:
     return get_pipeline().search_library(request.question, videos)
 
 
+def require_chat_video(service: VideoLibraryService, video_id: str) -> VideoMeta:
+    video = service.get_video(video_id)
+    if video is None:
+        raise HTTPException(status_code=404, detail="Видео не найдено.")
+    return video
+
+
+@app.get("/api/videos/{video_id}/chat")
+def get_video_chat(video_id: str, profile: VideoChatProfile, response: Response) -> list[ChatTurn]:
+    service = get_library_service()
+    require_chat_video(service, video_id)
+    response.headers["Cache-Control"] = "no-store"
+    return service.repository.get_video_chat_turns(video_id, profile)
+
+
+@app.post("/api/videos/{video_id}/chat/import", status_code=204)
+def import_video_chat(video_id: str, request: VideoChatImport, profile: VideoChatProfile) -> Response:
+    service = get_library_service()
+    require_chat_video(service, video_id)
+    try:
+        service.repository.import_video_chat(video_id, profile, request.turns)
+    except IntegrityError as exc:
+        raise HTTPException(status_code=404, detail="Видео не найдено.") from exc
+    return Response(status_code=204)
+
+
+@app.delete("/api/videos/{video_id}/chat", status_code=204)
+def clear_video_chat(video_id: str, profile: VideoChatProfile) -> Response:
+    service = get_library_service()
+    require_chat_video(service, video_id)
+    try:
+        service.repository.clear_video_chat(video_id, profile)
+    except IntegrityError as exc:
+        raise HTTPException(status_code=404, detail="Видео не найдено.") from exc
+    return Response(status_code=204)
+
+
+@app.post("/api/videos/{video_id}/chat/turns")
+def answer_in_video_chat(
+    video_id: str, request: VideoChatQuestion, profile: VideoChatProfile,
+) -> ChatTurn:
+    service = get_library_service()
+    video = require_chat_video(service, video_id)
+    if video.status != "indexed":
+        raise HTTPException(status_code=400, detail="В области диалога пока нет готовых видео.")
+    repository = service.repository
+    try:
+        chat_id, revision = repository.open_video_chat(video_id, profile)
+    except IntegrityError as exc:
+        raise HTTPException(status_code=404, detail="Видео не найдено.") from exc
+    existing = repository.get_video_chat_turn(chat_id, request.request_id)
+    if existing is not None:
+        return existing
+    turns = repository.get_video_chat_turns(video_id, profile, limit=settings.history_max_turns)
+    try:
+        answer = get_pipeline().answer(request.question, video_id, video_chat_history(turns))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Ошибка генерации ответа: {exc}") from exc
+    turn = ChatTurn(question=request.question, answer=answer)
+    try:
+        return repository.append_video_chat_turn(chat_id, revision, request.request_id, turn)
+    except LookupError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
 @app.get("/api/library/chats", response_model=list[LibraryChat])
 def list_library_chats() -> list[LibraryChat]:
     return get_library_service().repository.list_library_chats()
@@ -469,8 +553,10 @@ def delete_library_chat(chat_id: int) -> Response:
     return Response(status_code=204)
 
 
-@app.post("/api/library/chats/{chat_id}/turns", response_model=LibraryChatTurn)
-def answer_in_library_chat(chat_id: int, request: LibraryChatQuestion) -> LibraryChatTurn:
+@app.post("/api/library/chats/{chat_id}/turns")
+def answer_in_library_chat(
+    chat_id: int, request: LibraryChatQuestion, profile: OptionalVideoChatProfile = None,
+) -> LibraryChatTurn:
     service = get_library_service()
     repository = service.repository
     existing = repository.get_library_chat_turn(chat_id, request.request_id)
@@ -482,15 +568,11 @@ def answer_in_library_chat(chat_id: int, request: LibraryChatQuestion) -> Librar
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     videos = service.list_videos()
-    video_chats = {
-        video.video_id: [(item.question, item.answer) for item in request.video_chats[video.video_id]]
-        for video in videos if video.video_id in request.video_chats
-    }
     try:
         assistant = LibraryChatAssistant(service, get_pipeline())
         answer, draft = assistant.respond(
-            request.question, videos, repository.list_collections(), detail.turns, video_chats,
-            topic_title=detail.chat.title,
+            request.question, videos, repository.list_collections(), detail.turns,
+            topic_title=detail.chat.title, video_chat_profile=profile,
         )
         turn = LibraryChatTurn(question=request.question, answer=answer)
         if draft:

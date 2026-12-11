@@ -107,9 +107,12 @@ class LibraryChat(BaseModel):
     scope: LibraryChatScope
 
 
-class LibraryChatTurn(BaseModel):
+class ChatTurn(BaseModel):
     question: str
     answer: Answer
+
+
+class LibraryChatTurn(ChatTurn):
     collection: VideoCollection | None = None
 
 

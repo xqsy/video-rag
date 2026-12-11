@@ -6,7 +6,12 @@ const state = {
   activeTab: localStorage.getItem("activeTab") === "library" ? "library" : "chat",
   libraryCollectionId: Number(localStorage.getItem("libraryCollectionId")) || null,
   libraryVideoId: null,
-  chatByVideo: loadJson("chatByVideo", {}),
+  legacyChats: loadJson("chatByVideo", {}),
+  videoChatItems: new Map(),
+  videoChatImports: new Map(),
+  videoChatLoads: new Map(),
+  videoChatChanges: new Set(),
+  videoQuestionRetries: new Map(),
   renderedDialogue: null,
   activeLibraryChatId: Number(localStorage.getItem("activeLibraryChatId")) || null,
   libraryChats: [],
@@ -224,7 +229,7 @@ function getDialogue() {
     return { key: chat ? `library:${chat.chat_id}` : "library", ids: ready, chat };
   }
   const id = state.selectedVideoId;
-  return { key: id, ids: ready.includes(id) ? [id] : [], payload: { video_id: id } };
+  return { key: id, ids: ready.includes(id) ? [id] : [] };
 }
 
 function setDialogueMode(mode) {
@@ -235,14 +240,69 @@ function setDialogueMode(mode) {
     localStorage.setItem("dialogueScope", mode);
     restoreComposer();
   }
+  if (mode === "single") loadSelectedVideoChat();
   renderChat();
   if (mode === "single") renderSummary();
 }
 
 function getChatItems(key) {
-  if (!key) return [];
-  state.chatByVideo[key] ||= [];
-  return state.chatByVideo[key];
+  return state.videoChatItems.get(key) || [];
+}
+
+function videoChatUrl(videoId) {
+  return `/api/videos/${encodeURIComponent(videoId)}/chat`;
+}
+
+function importVideoChat(videoId) {
+  if (state.videoChatImports.has(videoId)) return state.videoChatImports.get(videoId);
+  const items = state.legacyChats[videoId];
+  if (!Array.isArray(items)) return;
+  const turns = chatTurnsFromItems(items, videoId);
+  if (!turns.length) return;
+  const request = Promise.resolve()
+    .then(() => chatRequest(`${videoChatUrl(videoId)}/import`, "POST", { turns }))
+    .then(() => {
+      delete state.legacyChats[videoId];
+      persistLegacyChats();
+    })
+    .finally(() => state.videoChatImports.delete(videoId));
+  state.videoChatImports.set(videoId, request);
+  return request;
+}
+
+async function importVideoChats() {
+  const results = await Promise.allSettled(
+    state.videos.filter(({ video_id }) => Array.isArray(state.legacyChats[video_id]))
+      .map(({ video_id }) => importVideoChat(video_id)),
+  );
+  if (results.some(({ status }) => status === "rejected")) {
+    notify("Не удалось перенести часть переписки. Открой соответствующий чат, чтобы повторить.", true);
+  }
+}
+
+async function loadSelectedVideoChat() {
+  if (state.dialogueMode !== "single") return;
+  const videoId = getSelectedVideo()?.video_id;
+  if (!videoId || state.videoChatItems.has(videoId) || state.videoChatLoads.has(videoId)) return;
+  if (state.chatError?.key === videoId) state.chatError = null;
+  const request = Promise.resolve(importVideoChat(videoId))
+    .then(() => chatRequest(videoChatUrl(videoId), "GET"));
+  state.videoChatLoads.set(videoId, request);
+  try {
+    const turns = await request;
+    if (state.videoChatLoads.get(videoId) === request) {
+      state.videoChatItems.set(videoId, chatItemsFromTurns(turns));
+    }
+  } catch (error) {
+    if (state.videoChatLoads.get(videoId) === request) {
+      state.chatError = { key: videoId, message: actionError(error, "Не удалось загрузить переписку.") };
+    }
+  } finally {
+    if (state.videoChatLoads.get(videoId) === request) {
+      state.videoChatLoads.delete(videoId);
+      if (state.dialogueMode === "single" && state.selectedVideoId === videoId) renderChat();
+    }
+  }
 }
 
 function escapeHtml(text) {
@@ -461,8 +521,8 @@ function renderSummaryContent(data, videoId) {
   }
 }
 
-function persistChat() {
-  saveJson("chatByVideo", state.chatByVideo);
+function persistLegacyChats() {
+  saveJson("chatByVideo", state.legacyChats);
 }
 
 function selectTab(tab, moveFocus = false) {
@@ -486,7 +546,10 @@ function selectTab(tab, moveFocus = false) {
     if (active) button.setAttribute("aria-current", "page");
     else button.removeAttribute("aria-current");
   });
-  if (changed && tab === "chat") renderChat();
+  if (changed && tab === "chat") {
+    loadSelectedVideoChat();
+    renderChat();
+  }
   if (moveFocus) {
     const heading = tab === "chat" ? elements.workspaceTitle : elements.libraryTitle;
     heading.focus({ preventScroll: true });
@@ -560,6 +623,7 @@ function selectVideo(id) {
   state.selectedVideoId = id;
   updateVideoSelect();
   localStorage.setItem("selectedVideoId", id);
+  loadSelectedVideoChat();
   renderChat();
   if (changed) renderSummary();
 }
@@ -654,7 +718,10 @@ function renderChat() {
   const chatId = dialogue.chat?.chat_id;
   const chatItems = single ? getChatItems(dialogue.key) : libraryChatItems(chatId);
   const answering = single ? state.answerKey === dialogue.key : state.pendingLibraryQuestions.has(chatId);
-  const ready = single ? dialogue.ids.length > 0
+  const ready = single ? (
+    dialogue.ids.length > 0 && state.videoChatItems.has(dialogue.key)
+    && !state.videoChatChanges.has(dialogue.key)
+  )
     : state.libraryChatTurns.has(chatId) && !state.libraryChatChanges.has(chatId);
   const hasMessages = chatItems.length > 0;
   elements.workspaceGrid.classList.toggle("group-mode", !single);
@@ -674,7 +741,7 @@ function renderChat() {
   elements.chatEmpty.classList.toggle("hidden", hasMessages);
   elements.chatMessages.classList.toggle("hidden", !hasMessages);
   elements.clearChat.classList.toggle("hidden", !single || !hasMessages);
-  elements.clearChat.disabled = answering;
+  elements.clearChat.disabled = answering || state.videoChatChanges.has(dialogue.key);
   elements.questionInput.disabled = !ready;
   elements.questionInput.maxLength = single ? 4000 : 8000;
   elements.questionInput.placeholder = single ? "Спросите о содержании видео" : "Спроси о видео, конспекте или подборке";
@@ -765,7 +832,10 @@ function renderVideoEmpty(video) {
 function renderChatEmpty(video, dialogue) {
   const single = state.dialogueMode === "single";
   const chatId = dialogue.chat?.chat_id;
-  const canAsk = single ? dialogue.ids.length > 0 : state.libraryChatTurns.has(chatId);
+  const canAsk = single ? (
+    dialogue.ids.length > 0 && state.videoChatItems.has(dialogue.key)
+    && !state.videoChatChanges.has(dialogue.key)
+  ) : state.libraryChatTurns.has(chatId);
   elements.chatEmptyTitle.textContent = canAsk ? "О чём хотите узнать?" : (
     single ? "Задайте вопрос о видео" : "Чат с библиотекой"
   );
@@ -775,6 +845,10 @@ function renderChatEmpty(video, dialogue) {
     elements.chatEmptyText.textContent = state.libraryChatLoads.has(chatId) ? "Загружаю переписку…"
       : !chatId ? "Создай чат, чтобы искать по видео и собирать подборки."
       : "Открой чат ещё раз, чтобы загрузить переписку.";
+  } else if (state.videoChatLoads.has(dialogue.key)) {
+    elements.chatEmptyText.textContent = "Загружаю переписку…";
+  } else if (dialogue.ids.length && !state.videoChatItems.has(dialogue.key)) {
+    elements.chatEmptyText.textContent = "Открой чат ещё раз, чтобы загрузить переписку.";
   } else if (video?.status === "failed") {
     elements.chatEmptyText.textContent = "Повторите обработку видео в библиотеке, чтобы задать вопрос.";
   } else {
@@ -1015,8 +1089,11 @@ function renderLibrary() {
       if (!window.confirm(`Удалить «${video.title}» из библиотеки?`)) return;
       runVideoAction(video, async () => {
         await apiJson(pathname, { method: "DELETE" });
-        delete state.chatByVideo[video.video_id];
-        persistChat();
+        state.videoChatItems.delete(video.video_id);
+        state.videoChatLoads.delete(video.video_id);
+        state.videoQuestionRetries.delete(video.video_id);
+        delete state.legacyChats[video.video_id];
+        persistLegacyChats();
         return "Видео удалено.";
       }, "Не удалось удалить видео. Попробуйте ещё раз.");
     });
@@ -1294,26 +1371,6 @@ function sourceButton(source) {
   return button;
 }
 
-function buildHistoryPairs(chatItems) {
-  const history = [];
-  let pendingQuestion = null;
-  chatItems.forEach((item) => {
-    if (item.role === "user") {
-      pendingQuestion = item.content;
-      return;
-    }
-    if (item.role === "assistant" && pendingQuestion) {
-      const sources = (item.sources || []).map((source) => `«${source.title}» [${formatDuration(source.seconds)}]`);
-      history.push({
-        question: pendingQuestion,
-        answer: sources.length ? `${item.content}\nИсточники: ${sources.join(", ")}` : item.content,
-      });
-      pendingQuestion = null;
-    }
-  });
-  return history;
-}
-
 async function apiJson(url, options = {}) {
   const response = await fetch(url, options);
   const contentType = response.headers.get("content-type") || "";
@@ -1361,6 +1418,7 @@ async function refreshVideos(afterMutation = false) {
     populateVideoSelect();
     renderCollections();
     renderLibrary();
+    loadSelectedVideoChat();
     renderChat();
     if (firstLoad || JSON.stringify(previousVideo) !== JSON.stringify(getSelectedVideo())) renderSummary();
   })();
@@ -1455,35 +1513,36 @@ function processedVideoAction(id) {
 async function submitQuestion(event) {
   event.preventDefault();
   if (state.dialogueMode === "library") return submitLibraryQuestion();
-  const dialogue = getDialogue();
+  const { key, ids } = getDialogue();
   const question = elements.questionInput.value.trim();
-  if (state.answerKey !== null || !dialogue.ids.length || !question) return;
+  const chatItems = state.videoChatItems.get(key);
+  if (state.answerKey !== null || !ids.length || !question || !chatItems
+    || state.videoChatChanges.has(key)) return;
 
-  const chatItems = getChatItems(dialogue.key);
-  const history = buildHistoryPairs(chatItems);
-  state.answerKey = dialogue.key;
+  const previous = state.videoQuestionRetries.get(key);
+  const requestId = previous?.question === question ? previous.requestId : newLibraryRequestId();
+  state.videoQuestionRetries.set(key, { question, requestId });
+  state.answerKey = key;
   state.chatError = null;
   chatItems.push({ role: "user", content: question });
   elements.questionInput.value = "";
   renderChat();
 
   try {
-    const answer = await apiJson("/api/chat/answer", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ...dialogue.payload, question, history }),
+    const turn = await chatRequest(`${videoChatUrl(key)}/turns`, "POST", {
+      question, request_id: requestId,
     });
-    chatItems.push({
-      role: "assistant", content: answer.answer_text,
-      citedText: answer.cited_text || null,
-      citations: answer.citations || [], frames: answer.frames || [], sources: answer.sources || [],
-    });
-    persistChat();
+    chatItems.splice(-1, 1, ...chatItemsFromTurns([turn]));
+    state.videoQuestionRetries.delete(key);
   } catch (error) {
     chatItems.pop();
-    persistChat();
-    state.chatError = { key: dialogue.key, message: actionError(error, "Не удалось получить ответ. Попробуйте ещё раз.") };
-    if (getDialogue().key === dialogue.key && !elements.questionInput.value) elements.questionInput.value = question;
+    if (error.status === 409) {
+      state.videoChatItems.delete(key);
+      state.videoQuestionRetries.delete(key);
+      loadSelectedVideoChat();
+    }
+    state.chatError = { key, message: actionError(error, "Не удалось получить ответ. Попробуйте ещё раз.") };
+    if (getDialogue().key === key && !elements.questionInput.value) elements.questionInput.value = question;
   } finally {
     state.answerKey = null;
     renderChat();
@@ -1630,14 +1689,27 @@ async function generateSummary() {
   }
 }
 
-function clearChat() {
+async function clearChat() {
   const { key } = getDialogue();
-  if (!key || state.answerKey === key || !window.confirm("Очистить сообщения в этом чате?")) return;
-  state.chatByVideo[key] = [];
+  if (state.dialogueMode !== "single" || !state.videoChatItems.has(key)
+    || state.answerKey === key || state.videoChatChanges.has(key)
+    || !window.confirm("Очистить сообщения в этом чате?")) return;
+  state.videoChatChanges.add(key);
   if (state.chatError?.key === key) state.chatError = null;
-  persistChat();
   renderChat();
-  if (!elements.questionInput.disabled) elements.questionInput.focus();
+  try {
+    await chatRequest(videoChatUrl(key), "DELETE");
+    if (state.videoChatItems.has(key)) state.videoChatItems.set(key, []);
+    state.videoQuestionRetries.delete(key);
+  } catch (error) {
+    state.chatError = { key, message: actionError(error, "Не удалось очистить переписку.") };
+  } finally {
+    state.videoChatChanges.delete(key);
+    if (getDialogue().key === key) {
+      renderChat();
+      if (!elements.questionInput.disabled) elements.questionInput.focus();
+    }
+  }
 }
 
 function fitChatPanel() {
@@ -1765,6 +1837,7 @@ async function init() {
     notify("Не удалось открыть библиотеку. Проверьте, что приложение запущено, и обновите страницу.", true);
   }
   if (state.dialogueMode === "library") await loadLibraryChats();
+  else await importVideoChats();
 }
 
 init();

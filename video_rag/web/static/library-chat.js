@@ -1,7 +1,16 @@
-function libraryChatRequest(url, method, data) {
+function chatProfile() {
+  let profile = localStorage.getItem("libraryChatImportKey");
+  if (!profile) {
+    profile = newLibraryRequestId();
+    localStorage.setItem("libraryChatImportKey", profile);
+  }
+  return profile;
+}
+
+function chatRequest(url, method, data) {
   return apiJson(url, {
     method,
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", "X-Video-Chat-Profile": chatProfile() },
     body: JSON.stringify(data),
   });
 }
@@ -53,6 +62,7 @@ async function loadLibraryChats() {
   state.libraryChatsError = "";
   state.libraryChatsRequest = (async () => {
     if (!state.libraryLoaded) await refreshVideos().catch(() => {});
+    await importVideoChats();
     await importGroupedChats();
     const chats = await apiJson("/api/library/chats");
     state.libraryChats = chats.filter((chat) => !state.deletedLibraryChats.has(chat.chat_id));
@@ -75,37 +85,20 @@ async function loadLibraryChats() {
 }
 
 async function importGroupedChats() {
-  let browserKey = localStorage.getItem("libraryChatImportKey");
-  if (!browserKey) {
-    browserKey = newLibraryRequestId();
-    localStorage.setItem("libraryChatImportKey", browserKey);
-  }
+  const browserKey = chatProfile();
   const imported = new Set(loadJson("libraryChatImports", []));
-  for (const [key, items] of Object.entries(state.chatByVideo)) {
+  for (const [key, items] of Object.entries(state.legacyChats)) {
     if (!/^(selection|collection):/.test(key) || imported.has(key) || !Array.isArray(items)) continue;
     const [kind, first, historicIds] = key.split(":");
     const ids = (kind === "collection" ? historicIds || "" : first).split(",").filter(Boolean);
     const collection = kind === "collection" && state.collections.find((item) => String(item.collection_id) === first);
     const matchesCollection = collection && collection.video_ids.slice().sort().join(",") === ids.slice().sort().join(",");
     const scope = matchesCollection ? { collection_id: collection.collection_id } : { video_ids: ids };
-    const turns = [];
-    let question = "";
-    for (const item of items) {
-      if (item.role === "user") question = item.content;
-      if (item.role !== "assistant" || !question || !item.content) continue;
-      turns.push({
-        question,
-        answer: {
-          question, video_id: "", answer_text: item.content, cited_text: item.citedText || null,
-          citations: item.citations || [], sources: item.sources || [], frames: item.frames || [],
-        },
-      });
-      question = "";
-    }
+    const turns = chatTurnsFromItems(items);
     if (!turns.length) continue;
     const title = collection?.title || turns[0].question;
     try {
-      await libraryChatRequest("/api/library/chats/import", "POST", {
+      await chatRequest("/api/library/chats/import", "POST", {
         import_key: `${browserKey}:${key}`, title: title.trim().slice(0, 160), scope, turns,
       });
     } catch (error) {
@@ -173,7 +166,7 @@ async function createLibraryChat(scope = {}, title = undefined) {
   state.creatingLibraryChat = true;
   renderLibraryChats();
   try {
-    const chat = await libraryChatRequest("/api/library/chats", "POST", { scope, title });
+    const chat = await chatRequest("/api/library/chats", "POST", { scope, title });
     state.libraryChats.unshift(chat);
     state.libraryChatTurns.set(chat.chat_id, []);
     await openLibraryChat(chat.chat_id);
@@ -194,7 +187,7 @@ async function updateLibraryChat(fields) {
   state.libraryChatChanges.add(id);
   renderChat();
   try {
-    const updated = await libraryChatRequest(`/api/library/chats/${id}`, "PATCH", fields);
+    const updated = await chatRequest(`/api/library/chats/${id}`, "PATCH", fields);
     state.libraryChats = state.libraryChats.map((item) => item.chat_id === id ? updated : item);
     renderLibraryChats();
   } catch (error) {
@@ -275,9 +268,26 @@ async function removeLibraryChat(id) {
   notify("Чат удалён.");
 }
 
-function libraryChatItems(id) {
-  const turns = state.libraryChatTurns.get(id) || [];
-  const items = turns.flatMap(({ question, answer, collection }) => [
+function chatTurnsFromItems(items, videoId = "") {
+  const turns = [];
+  let question = "";
+  for (const item of items) {
+    if (item.role === "user") question = item.content;
+    if (item.role !== "assistant" || !question || !item.content) continue;
+    turns.push({
+      question,
+      answer: {
+        question, video_id: videoId, answer_text: item.content, cited_text: item.citedText || null,
+        citations: item.citations || [], sources: item.sources || [], frames: item.frames || [],
+      },
+    });
+    question = "";
+  }
+  return turns;
+}
+
+function chatItemsFromTurns(turns) {
+  return turns.flatMap(({ question, answer, collection }) => [
     { role: "user", content: question },
     {
       role: "assistant", content: answer.answer_text, citedText: answer.cited_text,
@@ -285,24 +295,17 @@ function libraryChatItems(id) {
       collection,
     },
   ]);
+}
+
+function libraryChatItems(id) {
+  const items = chatItemsFromTurns(state.libraryChatTurns.get(id) || []);
   const pending = state.pendingLibraryQuestions.get(id);
   if (pending) items.push({ role: "user", content: pending });
   return items;
 }
 
-function videoChatContext(ids) {
-  const context = {};
-  for (const id of ids) {
-    const pairs = buildHistoryPairs(state.chatByVideo[id] || []).slice(-20);
-    if (pairs.length) context[id] = pairs.map(({ question, answer }) => ({
-      question: question.slice(0, 1000), answer: answer.slice(0, 2000),
-    }));
-  }
-  return context;
-}
-
 async function submitLibraryQuestion() {
-  const { chat, ids, key } = getDialogue();
+  const { chat, key } = getDialogue();
   const id = chat?.chat_id;
   const question = elements.questionInput.value.trim();
   if (!question || !state.libraryChatTurns.has(id) || state.pendingLibraryQuestions.has(id)
@@ -316,9 +319,8 @@ async function submitLibraryQuestion() {
   rememberComposer();
   renderChat();
   try {
-    const turn = await libraryChatRequest(`/api/library/chats/${id}/turns`, "POST", {
-      question, request_id: requestId, video_chats: videoChatContext(ids),
-    });
+    const url = `/api/library/chats/${id}/turns`;
+    const turn = await chatRequest(url, "POST", { question, request_id: requestId });
     if (state.deletedLibraryChats.has(id)) return;
     state.libraryChatTurns.get(id).push(turn);
     state.libraryQuestionRetries.delete(id);

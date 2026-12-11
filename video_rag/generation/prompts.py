@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 import re
 
-from video_rag.schemas import Chunk, RetrievalResult
+from video_rag.schemas import ChatTurn, Chunk, RetrievalResult
 
 
 SUMMARY_SECTION_TITLES = ("Тезисы", "Решения", "Таймлайн")
@@ -93,6 +93,20 @@ def limit_history(history: Sequence[tuple[str, str]] | None, max_turns: int) -> 
     if not history or max_turns <= 0:
         return []
     return list(history[-max_turns:])
+
+
+def video_chat_history(turns: Sequence[ChatTurn]) -> list[tuple[str, str]]:
+    history = []
+    for turn in turns:
+        sources = ", ".join(
+            f"«{source.title}» [{format_timestamp(source.seconds)}]"
+            for source in turn.answer.sources
+        )
+        answer = turn.answer.answer_text
+        if sources:
+            answer += f"\nИсточники: {sources}"
+        history.append((turn.question, answer))
+    return history
 
 
 def build_retrieval_query(
