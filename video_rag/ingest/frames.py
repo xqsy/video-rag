@@ -5,6 +5,7 @@ import subprocess
 from collections.abc import Sequence
 from math import ceil
 from pathlib import Path
+from typing import TYPE_CHECKING
 from uuid import uuid4
 
 from loguru import logger
@@ -15,6 +16,10 @@ from video_rag.generation.vision import describe_frame_messages
 from video_rag.ingest.asr import TranscriptionResult, TranscriptionSegment
 from video_rag.ingest.youtube import YouTubeImportError, YouTubeSource
 from video_rag.schemas import Chunk, FrameReference, KeyFrame, VideoMeta
+
+if TYPE_CHECKING:
+    from video_rag.storage.sqlite import VideoLibraryRepository
+
 
 VISUAL_CUE = re.compile(
     r"\b(?:посмотр(?:и|ите)|покаж\w*|показыва\w*|на (?:эт\w+ )?(?:карт[еуы]|слайд\w*|экран\w*|"
@@ -202,3 +207,67 @@ class KeyFrameExtractor:
                 )
             )
         return frames, visual_error
+
+
+def choose_frames(
+    repository: VideoLibraryRepository,
+    youtube: YouTubeSource,
+    video: VideoMeta,
+    anchor: float,
+    sequence: bool,
+    *,
+    prefer_after: bool = False,
+    preferred_frame_id: str | None = None,
+    preferred_chunk_id: str | None = None,
+    from_end: bool = False,
+    search_chunks: Sequence[Chunk] = (),
+) -> list[tuple[FrameReference, Path]]:
+    images = []
+    if not sequence:
+        frames = [
+            item
+            for item in repository.list_frames(video.video_id)
+            if Path(item.path).is_file()
+            and (
+                abs(item.seconds - anchor) <= 2
+                or item.frame_id == preferred_frame_id
+                or item.chunk_id == preferred_chunk_id
+            )
+        ]
+        chosen = min(
+            frames,
+            key=lambda item: (item.frame_id != preferred_frame_id, abs(item.seconds - anchor)),
+            default=None,
+        )
+        if chosen:
+            images = [(FrameReference(**chosen.model_dump()), Path(chosen.path))]
+    if not images:
+        chunk = None
+        if sequence and not (prefer_after or from_end):
+            chunk = next(
+                (
+                    item
+                    for item in search_chunks
+                    if item.video_id == video.video_id
+                    and item.start <= anchor < item.end
+                    and item.end - item.start >= 12
+                ),
+                None,
+            )
+        if chunk is not None:
+            duration = chunk.end - chunk.start
+            images = sample_frames_at(
+                video,
+                [chunk.start + 0.5, chunk.start + duration / 2, chunk.start + duration * 0.75],
+                youtube=youtube,
+            )
+        else:
+            images = sample_chat_frames(
+                video,
+                anchor,
+                sequence,
+                prefer_after,
+                from_end=from_end,
+                youtube=youtube,
+            )
+    return images

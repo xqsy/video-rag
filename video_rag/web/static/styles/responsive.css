@@ -1,0 +1,76 @@
+@media (min-width: 1180px) {
+  .library-content:has(.library-watch-panel:not(.hidden)) {
+    grid-template-columns: minmax(0, 1.4fr) minmax(16rem, 1fr);
+    align-items: start;
+  }
+  .library-watch-panel:not(.hidden) + .library-panel .library-head {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+  .library-watch-panel:not(.hidden) + .library-panel .video-preview { width: 4.5rem; }
+  .library-watch-panel:not(.hidden) + .library-panel .library-primary { grid-column: 2; }
+  .library-watch-panel:not(.hidden) + .library-panel .library-primary:not(:has(> :not(.hidden))) { display: none; }
+}
+
+@media (max-width: 1020px) {
+  .shell { width: calc(100% - 3rem); }
+  .library-head { grid-template-columns: auto minmax(0, 1fr); }
+  .library-primary:not(:empty) { grid-column: 2; }
+  .library-primary:has(> :not(.hidden)) { margin-top: -.25rem; }
+  .library-primary:not(:has(> :not(.hidden))) { display: none; }
+}
+
+@media (max-width: 760px) {
+  .shell { width: calc(100% - 2rem); }
+  .header-inner { min-height: auto; grid-template-columns: 1fr auto; gap: .45rem .6rem; padding-top: .55rem; }
+  .site-nav { grid-row: 2; grid-column: 1 / -1; }
+  .workspace-grid, .library-grid { grid-template-columns: minmax(0, 1fr); }
+  .library-scope { display: flex; gap: .35rem; min-width: 0; }
+  .library-scope > button { width: auto; flex: none; }
+  .library-scope .collection-list { display: flex; gap: .35rem; margin: 0; max-height: none; overflow-x: auto; }
+  .collection-list li { flex: 0 0 auto; max-width: 13.5rem; }
+  .library-scope button { min-height: 38px; border-color: var(--line); }
+  .library-watch-panel .video-frame { max-height: 47dvh; }
+  .workspace-grid { grid-template-areas: "viewer" "chat" "summary"; grid-template-rows: auto; gap: .65rem; }
+  .workspace-grid.group-mode { grid-template-areas: "materials" "chat"; grid-template-columns: minmax(0, 1fr); }
+  body:has(#tab-chat:not(.hidden)) .notifications { inset-inline: 1rem; bottom: 6.25rem; width: auto; }
+  .workspace-header { align-items: flex-start; margin-bottom: .65rem; }
+  .workspace-header h1 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .workspace-header .workspace-modes { max-width: 100%; }
+  .workspace-modes button { min-height: 40px; }
+  .group-panel { padding: .55rem .75rem; gap: .35rem; }
+  .library-chat-list:not(:empty) { display: flex; gap: .35rem; overflow-x: auto; }
+  .library-chat-list li { flex: 0 0 auto; max-width: min(14rem, 62%); }
+  .library-chat-list button { min-height: 38px; border-color: var(--line); }
+  .viewer > .video-frame { height: min(24dvh, 12rem); aspect-ratio: auto; }
+  .viewer-toolbar { flex-wrap: nowrap; gap: .45rem; min-height: 48px; padding: .35rem .65rem; }
+  .viewer-label, .viewer-toolbar .youtube-label { display: none; }
+  .viewer-toolbar a { white-space: nowrap; }
+  .viewer .video-empty { min-height: 0; height: 100%; gap: .35rem; padding: .4rem; overflow: auto; }
+  .viewer .video-empty .play-emblem, .viewer .video-empty-copy p { display: none; }
+  .viewer .video-empty h2 { font-size: 1rem; }
+  .chat-mark { display: none; }
+  .chat-empty h3 { margin-top: 0; }
+  .library-head { grid-template-columns: auto minmax(0, 1fr) auto; }
+  .library-primary:not(:empty) { grid-column: auto; }
+}
+
+@media (max-width: 520px) {
+  .notification:nth-last-child(n + 3) { display: none; }
+  .brand { font-size: 1.14rem; gap: .4rem; }
+  .brand-mark { width: 29px; }
+  .add-button { padding-inline: .65rem; font-size: .88rem; }
+  .page-header { flex-direction: column; align-items: flex-start; gap: .35rem; }
+  .page-header .text-button { padding-inline: 0; text-align: left; }
+  .workspace-modes { gap: .2rem; }
+  .workspace-modes button { padding-inline: .6rem; font-size: .9rem; }
+  .chat-form { padding: .5rem .65rem .65rem; align-items: center; }
+  .chat-form .send-label { display: none; }
+  .chat-form .send-button { width: 44px; padding: 0; }
+  .chat-form textarea { height: 56px; padding: .45rem .6rem; }
+  .viewer-toolbar { position: relative; }
+  .video-picker { position: static; }
+  .video-picker-panel { inset: calc(100% - .25rem) .75rem auto; }
+  .viewer-toolbar a { margin-left: auto; }
+  .library-head { grid-template-columns: auto minmax(0, 1fr); }
+  .library-primary:not(:empty) { grid-column: 2; }
+}

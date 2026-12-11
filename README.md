@@ -127,18 +127,24 @@ python -m video_rag.ingest path/to/video.mp4 --profile draft
 
 ```
 coursework_1/
-├── video_rag/          # Основной пакет
-│   ├── ingest/         # Загрузка и обработка видео
-│   ├── retrieval/      # Плотный поиск (dense retrieval)
-│   ├── storage/        # ChromaDB + SQLite
-│   ├── generation/     # LLM: промпты, ответы, конспекты
-│   └── web/            # FastAPI + vanilla HTML/CSS/JS
-├── tests/              # Unit-тесты
-├── docs/               # Планы и пояснительные записки
-├── data/               # Данные проекта (в .gitignore)
-├── pyproject.toml      # Конфигурация проекта и зависимостей
-├── requirements.txt    # Runtime-зависимости
-└── README.md           # Этот файл
+├── video_rag/
+│   ├── services.py       # Каталог видео и управление очередью обработки
+│   ├── enrichment.py     # Создание конспектов и тематическая группировка
+│   ├── pipeline.py       # Поиск и сбор контекста для ответа
+│   ├── library_chat.py   # Выбор сценария чата по библиотеке
+│   ├── chat/             # История, планирование, подборки и конспекты в чате
+│   ├── ingest/           # Загрузка, распознавание, индексация видео
+│   ├── retrieval/        # Поиск по расшифровкам и описаниям кадров
+│   ├── generation/       # Промпты, анализ кадров, конспекты
+│   ├── storage/          # ChromaDB, SQLite-репозитории видео, подборок и чатов
+│   └── web/
+│       ├── app.py        # Запуск FastAPI и фонового обработчика
+│       ├── routes/       # Библиотека, медиа, поиск и чаты
+│       └── static/       # Компоненты библиотеки, чатов, плеера и стили
+├── tests/                # Модульные тесты и сценарии веб-API в tests/web/
+├── data/                 # Локальные данные (в .gitignore)
+├── pyproject.toml
+└── requirements.txt
 ```
 
 ### Запуск тестов
@@ -147,5 +153,5 @@ coursework_1/
 pytest -q
 ```
 
-Файл `tests/test_web_v2.py` создаёт короткие WAV и MP4 с помощью Python и FFmpeg и проверяет веб-API, SQLite и ChromaDB с управляемыми интеграциями. Тесты не расходуют бюджет OpenRouter.
+Тесты в `tests/web/` сгруппированы по сценариям загрузки, поиска, чатов, работы с кадрами и подборками. Общие фикстуры создают короткие WAV и MP4 с помощью Python и FFmpeg. Тесты запускают веб-API, SQLite и ChromaDB с подменёнными внешними интеграциями и не расходуют бюджет OpenRouter.
 

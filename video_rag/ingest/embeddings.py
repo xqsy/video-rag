@@ -36,9 +36,6 @@ class EmbeddingEncoder:
         payload = self._encode([self.format_query(text)])
         return payload[0]
 
-    def embedding_dimension(self) -> int:
-        return len(self.embed_query("dimension probe"))
-
     def _encode(self, payload: Sequence[str]) -> list[list[float]]:
         if not payload:
             return []

@@ -1,7 +1,9 @@
 import sqlite3
 from pathlib import Path
 
-from video_rag.schemas import VideoMeta
+import pytest
+
+from video_rag.schemas import Answer, LibraryChatScope, LibraryChatTurn, VideoMeta
 from video_rag.storage.sqlite import VideoLibraryRepository
 
 
@@ -53,23 +55,48 @@ def test_invalid_thematic_group_is_split_without_changing_manual_collections(tmp
     for video_id, title in (("design", "Оригинальность в дизайне.mp4"), ("claw", "ИИ-агенты.mp4")):
         repository.upsert_video(VideoMeta(video_id=video_id, source_path=title, title=title))
 
-    manual = repository.save_collection("None", ["design", "claw"])
-    invalid = repository.save_collection("None", ["design", "claw"])
-    empty = repository.save_collection("null", [])
-    assigned = repository.assign_topic("claw", "ИИ и автоматизация")
+    manual = repository.collections.save_collection("None", ["design", "claw"])
+    invalid = repository.collections.save_collection("None", ["design", "claw"])
+    empty = repository.collections.save_collection("null", [])
+    assigned = repository.collections.assign_topic("claw", "ИИ и автоматизация")
     with sqlite3.connect(db_path) as connection:
         connection.executemany(
             "UPDATE collections SET thematic = 1 WHERE collection_id = ?",
             [(invalid.collection_id,), (empty.collection_id,)],
         )
 
-    repository.repair_invalid_topics()
-    result = repository.list_collections()
-    repository.repair_invalid_topics()
-    assert repository.list_collections() == result
+    repository.collections.repair_invalid_topics()
+    result = repository.collections.list_collections()
+    repository.collections.repair_invalid_topics()
+    assert repository.collections.list_collections() == result
     assert [group for group in result if not group.thematic] == [manual]
     assert {group.title: group.video_ids for group in result if group.thematic} == {
         "ИИ и автоматизация": ["claw"],
         "Оригинальность в дизайне": ["design"],
     }
     assert next(group for group in result if group.title == assigned.title) == assigned
+
+
+def test_chat_collection_and_turn_are_saved_in_one_transaction(tmp_path: Path) -> None:
+    repository = VideoLibraryRepository(tmp_path / "library.db")
+    chat = repository.library_chats.create_library_chat("Маршруты", LibraryChatScope())
+    question = "Собери подборку"
+    turn = LibraryChatTurn(
+        question=question,
+        answer=Answer(video_id="", question=question, answer_text="Подготовил подборку."),
+    )
+
+    with pytest.raises(sqlite3.IntegrityError):
+        repository.library_chats.append_library_chat_turn(
+            chat.chat_id, "request", turn, "Подборка", ["missing"],
+        )
+
+    assert repository.collections.list_collections() == []
+    assert repository.library_chats.get_library_chat(chat.chat_id).turns == []
+
+    repository.upsert_video(VideoMeta(video_id="ready", source_path="ready.mp4", title="Маршрут"))
+    saved = repository.library_chats.append_library_chat_turn(
+        chat.chat_id, "request", turn, "Подборка", ["ready"],
+    )
+    assert repository.collections.list_collections() == [saved.collection]
+    assert repository.library_chats.get_library_chat(chat.chat_id).turns == [saved]

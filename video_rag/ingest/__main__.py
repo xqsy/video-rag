@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import argparse
 from pathlib import Path
-import sys
 
 from video_rag.config import settings
 from video_rag.ingest.asr import WhisperTranscriber

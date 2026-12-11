@@ -35,9 +35,7 @@ class Settings(BaseSettings):
     library_chat_history_turns: int = Field(default=8, ge=2, le=20)
     summary_chunk_max_tokens: int = 1800
     summary_reduce_max_tokens: int = 3200
-    fallback_citation_limit: int = 2
     citation_score_threshold: float = 0.5
-    citation_relative_score_threshold: float = 0.95
     retrieval_top_k: int = 5
     retrieval_history_turns: int = 3
     chunk_window_seconds: float = 45.0
@@ -46,7 +44,6 @@ class Settings(BaseSettings):
     summary_group_size: int = 6
     embedding_model_name: str = "intfloat/multilingual-e5-base"
     embedding_batch_size: int = 16
-    log_level: str = Field(default="INFO")
 
     @property
     def frames_dir(self) -> Path:
