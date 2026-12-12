@@ -11,6 +11,7 @@ export async function apiJson(url, options = {}) {
 }
 
 export function actionError(error, fallback) {
+  if (error.status === 415 && error.message) return error.message;
   const guidance = {
     "Файл пустой.": "Файл пустой. Выберите другой файл.",
     "Видео не найдено.": "Этого видео больше нет в библиотеке.",

@@ -5,6 +5,7 @@ from pathlib import Path
 from sqlite3 import IntegrityError
 from typing import Annotated
 
+import av
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -44,6 +45,28 @@ class YouTubeRequest(BaseModel):
     allow_audio_download: bool = True
 
 
+def validate_video(file: UploadFile) -> None:
+    name = Path(file.filename or "").name
+    formats = {".mp4": "mov", ".mov": "mov", ".mkv": "matroska", ".webm": "matroska"}
+    container = formats.get(Path(name).suffix.lower())
+    if container and file.size != 0:
+        try:
+            with av.open(file.file, mode="r", format=container) as media:
+                for stream in media.streams.video:
+                    if stream.disposition & av.stream.Disposition.attached_pic:
+                        continue
+                    if next(media.decode(stream), None) is not None:
+                        return
+        except (av.FFmpegError, ValueError):
+            pass
+        finally:
+            file.file.seek(0)
+    raise HTTPException(
+        status_code=415,
+        detail=f"«{name}» не удалось прочитать как видео. Выберите MP4, MKV, MOV или WebM.",
+    )
+
+
 def parse_language(value: str) -> str | None:
     code = value.strip().lower()
     if code and not re.fullmatch(r"[a-z]{2,3}", code):
@@ -78,6 +101,7 @@ def upload_video(
     profile: Annotated[ASRProfile, Form()] = "draft",
     language: Annotated[str, Form()] = "",
 ) -> VideoMeta:
+    validate_video(file)
     filename = file.filename or "video.bin"
     language_code = parse_language(language)
     payload = file.file.read()
@@ -106,6 +130,8 @@ def upload_batch(
     language: Annotated[str, Form()] = "",
     collection_title: Annotated[str, Form(max_length=160)] = "",
 ) -> list[VideoMeta]:
+    for file in files:
+        validate_video(file)
     return dependencies.get_library_service().save_batch(
         [(Path(file.filename or "video.bin").name, file.file) for file in files],
         profile,
@@ -140,8 +166,7 @@ def add_youtube(request: YouTubeRequest) -> VideoMeta:
 
 @router.post("/api/videos/{video_id}/original", response_model=VideoMeta, status_code=202)
 def attach_original(video_id: str, file: Annotated[UploadFile, File()]) -> VideoMeta:
-    if file.size == 0:
-        raise HTTPException(status_code=400, detail="Файл пустой.")
+    validate_video(file)
     try:
         return dependencies.get_library_service().attach_original(
             video_id, file.filename or "video.bin", file.file

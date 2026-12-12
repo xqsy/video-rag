@@ -146,7 +146,7 @@ def test_hour_long_youtube_video_is_indexed_and_summarized_in_batches(library, m
 
 
 def test_youtube_download_permission_original_audio_and_file_recovery(
-    library, monkeypatch, wav_payload
+    library, monkeypatch, wav_payload, map_payload
 ):
     client, service = library
     downloads = []
@@ -225,7 +225,7 @@ def test_youtube_download_permission_original_audio_and_file_recovery(
         client.post(
             f"/api/videos/{video_id}/original",
             files={
-                "file": ("original.wav", wav_payload),
+                "file": ("original.mp4", map_payload),
             },
         ).status_code
         == 202

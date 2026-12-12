@@ -2,6 +2,7 @@
 # Python 3.11+ required
 # Install: pip install -r requirements.txt
 
+av>=14
 chromadb>=0.5.23,<0.7
 faster-whisper>=1.1.1,<2.0
 fastapi>=0.115.0,<1.0

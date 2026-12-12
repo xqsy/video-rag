@@ -1,4 +1,5 @@
 import { actionError, apiJson } from "./api.js";
+import { videoFileError } from "./library-upload.js";
 import { state } from "./state.js";
 import { elements, notify } from "./ui.js";
 
@@ -64,9 +65,11 @@ export function createVideoActions({ onVideoDeleted, revealVideoInLibrary, refre
   function uploadOriginal(video) {
     const input = document.createElement("input");
     input.type = "file";
-    input.accept = "audio/*,video/*,.mkv";
+    input.accept = elements.uploadFile.accept;
     input.addEventListener("change", () => {
       if (!input.files.length) return;
+      const error = videoFileError(input.files[0]);
+      if (error) return notify(error, true);
       const body = new FormData();
       body.append("file", input.files[0]);
       runVideoAction(video, async () => {

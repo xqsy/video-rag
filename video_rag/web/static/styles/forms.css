@@ -60,6 +60,19 @@ dialog::backdrop { background: #0e241cc2; }
 .source-switch { display: grid; grid-template-columns: 1fr 1fr; gap: .45rem; margin: .85rem 0 1.05rem; }
 .source-switch button[aria-pressed="true"] { border-color: var(--action); background: var(--wash); }
 .file-picker { border: 1px dashed #91af99; border-radius: 8px; background: var(--wash); padding: .8rem; }
-.file-picker input { padding: .35rem; font-weight: 400; }
+.file-picker { min-width: 0; }
+.file-picker small { display: inline-block; margin: .35rem; color: var(--muted); }
+#selected-videos { list-style: none; margin: 0; padding: 0; }
+#selected-videos li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .5rem;
+  margin-top: .5rem;
+  border-top: 1px solid var(--line);
+  padding-top: .45rem;
+  overflow-wrap: anywhere;
+}
+#selected-videos .error { color: var(--error); }
 input::file-selector-button { font: inherit; color: var(--forest); padding: .35rem .65rem; border: 0; border-radius: 4px; background: var(--wash); cursor: pointer; }
 .advanced-settings > p { margin-top: .5rem; font-size: .875rem; }

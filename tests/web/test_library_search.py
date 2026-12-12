@@ -2,13 +2,13 @@ from video_rag.pipeline import VideoRAGPipeline
 from video_rag.web import dependencies
 
 
-def test_search_library_and_saved_scope(library, wav_payload):
+def test_search_library_and_saved_scope(library, map_payload):
     client, service = library
     videos = client.post(
         "/api/videos/batch",
         files=[
-            ("files", (name, wav_payload))
-            for name in ("Север.wav", "Юг.wav", "Центр.wav", "Очередь.wav")
+            ("files", (name, map_payload))
+            for name in ("Север.mp4", "Юг.mp4", "Центр.mp4", "Очередь.mp4")
         ],
     ).json()
     for _ in range(3):
@@ -17,7 +17,7 @@ def test_search_library_and_saved_scope(library, wav_payload):
     query = {"question": "Где говорили о маршруте через мост?"}
     global_hits = client.post("/api/library/search", json=query).json()
     assert {hit["video_id"] for hit in global_hits} == {first, second, third}
-    assert {hit["title"] for hit in global_hits} == {"Север.wav", "Юг.wav", "Центр.wav"}
+    assert {hit["title"] for hit in global_hits} == {"Север.mp4", "Юг.mp4", "Центр.mp4"}
     assert all(hit["seconds"] == 1 for hit in global_hits)
     collection = client.post(
         "/api/collections",
@@ -37,11 +37,11 @@ def test_search_library_and_saved_scope(library, wav_payload):
     assert client.post("/api/library/search", json={**query, "video_ids": []}).json() == []
 
 
-def test_compare_each_selected_video_and_validate_source_labels(library, wav_payload, monkeypatch):
+def test_compare_each_selected_video_and_validate_source_labels(library, map_payload, monkeypatch):
     client, service = library
-    names = ("Мост.wav", "Тоннель.wav", "Третий.wav")
+    names = ("Мост.mp4", "Тоннель.mp4", "Третий.mp4")
     videos = client.post(
-        "/api/videos/batch", files=[("files", (name, wav_payload)) for name in names]
+        "/api/videos/batch", files=[("files", (name, map_payload)) for name in names]
     ).json()
     first, second, third = [item["video_id"] for item in videos]
     for text in (
@@ -55,8 +55,8 @@ def test_compare_each_selected_video_and_validate_source_labels(library, wav_pay
     class ComparisonLLM:
         def generate(self, messages, temperature=0.2, max_tokens=1200, *, reasoning_effort=None):
             context = messages[-1]["content"]
-            assert "Третий.wav" not in context and "Запасной маршрут." not in context
-            assert "Мост.wav" in context and "Тоннель.wav" in context
+            assert "Третий.mp4" not in context and "Запасной маршрут." not in context
+            assert "Мост.mp4" in context and "Тоннель.mp4" in context
             assert "путь через мост" in context and "путь через тоннель" in context
             if "ограничение высоты" in context:
                 assert reasoning_effort == "low"

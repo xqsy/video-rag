@@ -132,10 +132,10 @@ def test_library_chat_reads_saved_collections_and_switches_subjects(library, mon
 
 
 def test_thematic_group_uses_summary_and_can_assign_automatically(
-    library, wav_payload, monkeypatch
+    library, map_payload, monkeypatch
 ):
     client, service = library
-    names = ("Мост.wav", "Объезд.wav")
+    names = ("Мост.mp4", "Объезд.mp4")
     calls = []
 
     def determine_topic(messages, temperature, max_tokens, reasoning_effort):
@@ -145,7 +145,7 @@ def test_thematic_group_uses_summary_and_can_assign_automatically(
 
     monkeypatch.setattr(service.enrichment.topic_model, "generate", determine_topic)
     items = client.post(
-        "/api/videos/batch", files=[("files", (name, wav_payload)) for name in names]
+        "/api/videos/batch", files=[("files", (name, map_payload)) for name in names]
     ).json()
     first, second = [item["video_id"] for item in items]
     assert service.process_next_job()
@@ -163,19 +163,19 @@ def test_thematic_group_uses_summary_and_can_assign_automatically(
     assert updated["title"] == "Маршруты" and updated["video_ids"] == [first, second]
 
 
-def test_thematic_group_replaces_a_copied_title(library, wav_payload, monkeypatch):
+def test_thematic_group_replaces_a_copied_title(library, map_payload, monkeypatch):
     client, service = library
-    title = "Зритель придумал необычный маршрут.wav"
-    [item] = client.post("/api/videos/batch", files=[("files", (title, wav_payload))]).json()
+    title = "Зритель придумал необычный маршрут.mp4"
+    [item] = client.post("/api/videos/batch", files=[("files", (title, map_payload))]).json()
     assert service.process_next_job()
     video_id = item["video_id"]
-    copied = service.repository.collections.assign_topic(video_id, title.removesuffix(".wav"))
+    copied = service.repository.collections.assign_topic(video_id, title.removesuffix(".mp4"))
     monkeypatch.setattr(
         service.enrichment.topic_model, "generate", lambda *args, **kwargs: "**None**"
     )
     assert client.post(f"/api/videos/{video_id}/topic").status_code == 400
     assert client.get("/api/collections").json() == [copied.model_dump()]
-    replies = iter([title.removesuffix(".wav"), "Городские маршруты"])
+    replies = iter([title.removesuffix(".mp4"), "Городские маршруты"])
     monkeypatch.setattr(
         service.enrichment.topic_model, "generate", lambda *args, **kwargs: next(replies)
     )

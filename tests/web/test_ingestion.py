@@ -8,9 +8,9 @@ from video_rag.schemas import VideoMeta
 from video_rag.storage.sqlite import VideoLibraryRepository
 
 
-def test_batch_retry_and_collection_persist(library, wav_payload):
+def test_batch_retry_and_collection_persist(library, map_payload):
     client, service = library
-    files = [("files", (name, wav_payload)) for name in ("one.wav", "two.wav", "three.wav")]
+    files = [("files", (name, map_payload)) for name in ("one.mp4", "two.mp4", "three.mp4")]
     response = client.post("/api/videos/batch", files=files, data={"collection_title": "Маршруты"})
     assert response.status_code == 202
     video_ids = [video["video_id"] for video in response.json()]
@@ -45,9 +45,9 @@ def test_batch_retry_and_collection_persist(library, wav_payload):
     assert reopened.collections.list_collections()[-1].model_dump() == updated.json()
 
 
-def test_original_language_and_russian_chat_and_summary(library, wav_payload):
+def test_original_language_and_russian_chat_and_summary(library, map_payload):
     client, service = library
-    files = [("files", ("polski.wav", wav_payload))]
+    files = [("files", ("polski.mp4", map_payload))]
     for form, requested_language in (({}, None), ({"language": " PL "}, "pl")):
         video_id = client.post("/api/videos/batch", files=files, data=form).json()[0]["video_id"]
         assert service.process_next_job()
@@ -191,3 +191,21 @@ def test_summary_refresh_preserves_existing_summary_when_model_has_no_content(li
     assert response.status_code == 500
     assert client.get(url).json()["summary"] == existing
     assert service.get_video(video_id).summary_status == "ready"
+
+
+def test_invalid_video_rejected_before_saving_batch(library, map_payload, wav_payload):
+    client, service = library
+    for name, data in [
+        ("table.xlsx", map_payload),
+        ("audio.wav", wav_payload),
+        ("audio.mp4", wav_payload),
+        ("empty.mov", b""),
+        ("table.webm", b"not a video"),
+    ]:
+        invalid = (name, data, "video/mp4")
+        files = [("files", ("ok.MP4", map_payload)), ("files", invalid)]
+        assert client.post("/api/videos/batch", files=files).status_code == 415
+        for path in ("upload", "missing/original"):
+            assert client.post(f"/api/videos/{path}", files={"file": invalid}).status_code == 415
+    assert client.get("/api/videos").json() == []
+    assert not service.process_next_job()

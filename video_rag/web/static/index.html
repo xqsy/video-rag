@@ -245,10 +245,12 @@
           <button type="button" class="secondary" data-source="youtube" aria-pressed="false">С YouTube</button>
         </div>
         <form id="upload-form" class="stack-form">
-          <label class="file-picker" for="upload-file">
-            <span>Видео или аудио</span>
-            <input id="upload-file" type="file" accept=".mp4,.mkv,.mov,.webm,.wav,.mp3,.m4a" multiple required />
-          </label>
+          <div class="file-picker">
+            <input id="upload-file" type="file" accept=".mp4,.mkv,.mov,.webm" multiple hidden />
+            <button type="button" class="secondary" id="choose-videos">Выбрать видео</button>
+            <small>MP4, MKV, MOV, WebM</small>
+            <ul id="selected-videos" aria-live="polite"></ul>
+          </div>
           <label id="upload-mode-field" class="hidden">
             Как добавить файлы
             <select id="upload-mode">
@@ -277,7 +279,7 @@
             </div>
             <p id="language-hint" class="empty">Укажите код языка, например ru или en, чтобы выбрать язык вручную.</p>
           </details>
-          <button type="submit">Добавить файлы</button>
+          <button type="submit" disabled>Добавить файлы</button>
         </form>
         <form id="youtube-form" class="stack-form hidden">
           <label>
