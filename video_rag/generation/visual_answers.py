@@ -106,6 +106,7 @@ class VisualAnswers:
                 prefer_after=previous_time is not None and requested_time is None,
                 preferred_frame_id=source.frame_id if source and requested_time is None else None,
                 search_chunks=search_chunks,
+                allow_cached_fallback=requested_time is None,
             )
             if not frames and video.youtube_id and not video.source_path:
                 unavailable.append(video)
@@ -204,13 +205,13 @@ class VisualAnswers:
                     previous_time if use_previous else None,
                     grounded_time,
                     frame_hits[0].frame.seconds if frame_hits else None,
-                    results[0].chunk.start if results else None,
+                    results[0].chunk.start if results else previous_time,
                 )
                 if value is not None
             ),
-            None,
+            0.0,
         )
-        if not images and anchor is not None:
+        if not images:
             images = choose_frames(
                 self.library.repository,
                 self.library.youtube,
@@ -223,6 +224,7 @@ class VisualAnswers:
                 if results and requested_time is None
                 else None,
                 search_chunks=[item.chunk for item in results] if scan_chunk else (),
+                allow_cached_fallback=not user_time,
             )
         if not images:
             detail = (

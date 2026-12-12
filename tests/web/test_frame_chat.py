@@ -219,3 +219,11 @@ def test_chat_reads_youtube_frames_on_request_without_automatic_citations(
     assert not missing["frames"] and not missing["citations"]
     assert not ask("Что видно на кадре в 00:05?")["frames"]
     assert len(lookups) == 1 and len(downloads) == 3
+
+    cached = ask(
+        "проверь по картинкек",
+        [{"question": "Что показано?", "answer": "Это видно в [00:01]."}],
+    )
+    assert cached["answer_text"] == "Переписанный текст."
+    assert len(cached["frames"]) == 3
+    assert len(lookups) == 1 and len(downloads) == 3

@@ -121,8 +121,7 @@ class ScopedAnswers:
             blocks.append("\n".join(lines))
         can_start_without_sources = (
             self.visual_answers.library
-            and direct_request
-            and 0 < len(ready) <= (2 if from_end else 1)
+            and (len(ready) == 1 or (direct_request and from_end and len(ready) == 2))
         )
         if not sources and not history_images and not can_start_without_sources:
             if library_search:
@@ -170,7 +169,7 @@ class ScopedAnswers:
         marker = SCOPED_VISUAL_REQUEST.search(raw)
         images = []
         if history_images or marker or (self.visual_answers.library and direct_request):
-            requested = marker[2].upper().split() if marker else []
+            requested = marker[2].upper().split() if marker and marker[2] else []
             if direct_request:
                 requested = [label for label in requested if label in sources]
                 if sources and (from_end or not requested):
@@ -184,7 +183,11 @@ class ScopedAnswers:
                         video_id for _, video_id in ranked if video_id in labels_by_video
                     )
                     requested.extend(labels_by_video[video_id] for video_id in ranked_videos)
-            partial = (raw[: marker.start()] + raw[marker.end() :]).strip() if marker else ""
+            partial = (
+                (raw[: marker.start()] + raw[marker.end() :]).strip()
+                if marker and not direct_request
+                else ""
+            )
             after = (
                 previous_moments
                 if any(phrase in question.casefold() for phrase in AFTER_PHRASES)

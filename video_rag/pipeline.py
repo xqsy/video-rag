@@ -74,7 +74,7 @@ class VideoRAGPipeline:
         frame_hits = [
             item for item in frame_hits if item.score >= settings.citation_score_threshold
         ]
-        if not results and not frame_hits and direct_request is None:
+        if not self.library and not results:
             return Answer(
                 video_id=video_id,
                 question=question,

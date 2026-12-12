@@ -221,6 +221,7 @@ def choose_frames(
     preferred_chunk_id: str | None = None,
     from_end: bool = False,
     search_chunks: Sequence[Chunk] = (),
+    allow_cached_fallback: bool = False,
 ) -> list[tuple[FrameReference, Path]]:
     images = []
     if not sequence:
@@ -270,4 +271,26 @@ def choose_frames(
                 from_end=from_end,
                 youtube=youtube,
             )
+    if not images and allow_cached_fallback:
+        images = _cached_frames_near(video, anchor, sequence, prefer_after, from_end)
     return images
+
+
+def _cached_frames_near(
+    video: VideoMeta, anchor: float, sequence: bool, prefer_after: bool, from_end: bool
+) -> list[tuple[FrameReference, Path]]:
+    candidates = []
+    for path in (settings.frames_dir / video.video_id).glob("chat-*.jpg"):
+        milliseconds = path.stem.removeprefix("chat-")
+        if not milliseconds.isascii() or not milliseconds.isdecimal() or not path.is_file():
+            continue
+        seconds = int(milliseconds) / 1000
+        if prefer_after and seconds <= anchor:
+            continue
+        if from_end and not anchor - 40 <= seconds < anchor:
+            continue
+        candidates.append(
+            (FrameReference(video_id=video.video_id, frame_id=path.stem, seconds=seconds), path)
+        )
+    nearest = sorted(candidates, key=lambda item: abs(item[0].seconds - anchor))
+    return sorted(nearest[: 3 if sequence else 1], key=lambda item: item[0].seconds)

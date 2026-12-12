@@ -98,6 +98,37 @@ def test_visual_search_reaches_new_timestamps_in_both_chat_modes(library, map_pa
     assert (next_frame["seconds"], next_frame["video_id"]) == (7.8, videos["rope.mp4"])
 
 
+@pytest.mark.parametrize(
+    "question",
+    ["Удалось ли закончить работу?", "проверь по картинкек"],
+)
+def test_checks_frames_without_text_matches(library, map_payload, monkeypatch, question):
+    client, service = library
+    [upload] = client.post("/api/videos/batch", files=[("files", ("work.mp4", map_payload))]).json()
+    assert service.process_next_job()
+    video_id = upload["video_id"]
+    monkeypatch.setattr(service.retriever, "retrieve_scope", lambda *args, **kwargs: ([], []))
+
+    class FrameLLM:
+        def generate(self, messages, **kwargs):
+            content = messages[-1]["content"]
+            if isinstance(content, str):
+                if question == "проверь по картинкек":
+                    return "Для проверки недостаточно текста."
+                return "[[КАДР]]"
+            assert any(part["type"] == "image_url" for part in content)
+            return "На кадре видна красная полоса."
+
+    pipeline = VideoRAGPipeline(llm=FrameLLM(), library=service)
+    monkeypatch.setattr(dependencies, "get_pipeline", lambda: pipeline)
+    for scope in ({"video_id": video_id}, {"video_ids": [video_id]}):
+        response = client.post("/api/chat/answer", json={**scope, "question": question})
+        assert response.status_code == 200
+        answer = response.json()
+        assert answer["answer_text"] == "На кадре видна красная полоса."
+        assert answer["frames"][0]["video_id"] == video_id
+
+
 def test_what_is_shown_triggers_frame_search_even_without_routing_marker(
     library, map_payload, monkeypatch
 ):
