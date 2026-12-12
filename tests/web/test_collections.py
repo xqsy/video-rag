@@ -138,7 +138,8 @@ def test_thematic_group_uses_summary_and_can_assign_automatically(
     names = ("Мост.wav", "Объезд.wav")
     calls = []
 
-    def determine_topic(messages, temperature, max_tokens):
+    def determine_topic(messages, temperature, max_tokens, reasoning_effort):
+        assert reasoning_effort == "none"
         calls.append(messages[-1]["content"])
         return "Маршруты" if len(calls) == 1 else "маршруты"
 

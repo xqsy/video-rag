@@ -54,8 +54,8 @@ def test_visual_search_reaches_new_timestamps_in_both_chat_modes(library, map_pa
             if self.single_attempts == 2:
                 assert "вне области поиска" in timeline
                 return "[[ПОИСК V1 00:01 00:06 99:59]]"
-            assert shots == ["Кадр [00:01]", "Кадр [00:06]"]
-            return "На новом кадре виден редактор [00:06]."
+            assert [s.split(" ", 1)[1] for s in shots] == ["Кадр [00:01]", "Кадр [00:06]"]
+            return f"На новом кадре виден редактор {shots[-1].split()[0]}."
 
     llm = VisualSearchLLM()
     pipeline = VideoRAGPipeline(llm=llm, library=service)

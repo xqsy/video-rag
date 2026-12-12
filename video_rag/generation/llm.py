@@ -79,6 +79,7 @@ class OpenRouterLLM:
         max_tokens: int = 1200,
         *,
         reasoning_effort: str | None = None,
+        response_format: dict | None = None,
     ) -> str:
         requested_model = model or self.model
         response = self._create_completion(
@@ -87,6 +88,7 @@ class OpenRouterLLM:
             temperature=temperature,
             max_tokens=max_tokens,
             reasoning_effort=reasoning_effort,
+            response_format=response_format,
         )
         choice = response.choices[0] if response.choices else None
         if choice is not None and getattr(choice, "finish_reason", None) == "length" and max_tokens < 4800:
@@ -96,6 +98,7 @@ class OpenRouterLLM:
                 temperature=temperature,
                 max_tokens=min(max_tokens * 2, 4800),
                 reasoning_effort=reasoning_effort,
+                response_format=response_format,
             )
             choice = response.choices[0] if response.choices else None
         if choice is None or choice.message is None:
@@ -135,6 +138,7 @@ class OpenRouterLLM:
         temperature: float,
         max_tokens: int,
         stream: bool = False,
+        response_format: dict | None = None,
         reasoning_effort: str | None = None,
     ):
         try:
@@ -144,9 +148,28 @@ class OpenRouterLLM:
                 temperature=temperature,
                 max_tokens=max_tokens,
                 stream=stream,
+                **({"response_format": response_format} if response_format else {}),
                 extra_body={"reasoning": {"effort": reasoning_effort}} if reasoning_effort else None,
             )
         except Exception as exc:
+            if (
+                response_format
+                and getattr(exc, "status_code", None) in (400, 404, 422)
+                and any(
+                    term in str(exc).lower()
+                    for term in (
+                        "response_format", "json_schema", "structured output", "parameters"
+                    )
+                )
+            ):
+                return self._create_completion(
+                    model=model,
+                    messages=messages,
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                    reasoning_effort=reasoning_effort,
+                    stream=stream,
+                )
             if _is_rate_limit_error(exc):
                 raise OpenRouterRateLimitError(self._format_rate_limit_message(exc)) from exc
             raise

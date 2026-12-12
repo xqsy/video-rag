@@ -5,14 +5,12 @@ from typing import TYPE_CHECKING
 
 from video_rag.config import settings
 from video_rag.generation.chat_effort import chat_reasoning_effort
-from video_rag.generation.citations import extract_citations, verify_citations
+from video_rag.generation.citations import resolve_video_citations
 from video_rag.generation.llm import OpenRouterLLM
 from video_rag.generation.prompts import (
     build_answer_messages,
     build_retrieval_query,
-    format_timestamp,
     limit_history,
-    normalize_answer_text,
     render_retrieval_context,
 )
 from video_rag.generation.scoped_answers import ScopedAnswers
@@ -20,7 +18,6 @@ from video_rag.generation.summary import generate_summary
 from video_rag.generation.vision import (
     VIDEO_END,
     VISUAL_ROUTING,
-    describe_frame_results,
     direct_visual_request,
     parse_visual_request,
 )
@@ -82,9 +79,7 @@ class VideoRAGPipeline:
                 citations=[],
             )
 
-        context = render_retrieval_context(results)
-        if frame_hits:
-            context += f"\n\nТекстовые описания кадров:\n{describe_frame_results(frame_hits)}"
+        context, sources = render_retrieval_context(results, frame_hits)
         messages = build_answer_messages(
             question=question,
             context=context,
@@ -101,6 +96,7 @@ class VideoRAGPipeline:
                 frame_hits,
                 (True, requested_time, ""),
                 limited_history,
+                sources=sources,
                 from_end=from_end,
                 user_time=requested_time is not None,
                 scan_chunk=requested_time is None,
@@ -128,19 +124,10 @@ class VideoRAGPipeline:
                 frame_hits,
                 visual_request,
                 limited_history,
+                sources=sources,
                 from_end=bool(VIDEO_END.search(question)),
             )
-        normalized_answer = normalize_answer_text(raw_answer, question, response_language="русском")
-        citations = verify_citations(normalized_answer, results)
-        frame_times = {format_timestamp(item.frame.seconds) for item in frame_hits}
-        citations = list(
-            dict.fromkeys(
-                [
-                    *citations,
-                    *[time for time in extract_citations(normalized_answer) if time in frame_times],
-                ]
-            )
-        )
+        normalized_answer, citations = resolve_video_citations(raw_answer, sources)
         return Answer(
             video_id=video_id,
             question=question,

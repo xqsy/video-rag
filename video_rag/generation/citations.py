@@ -3,7 +3,8 @@ from __future__ import annotations
 import re
 from collections.abc import Sequence
 
-from video_rag.schemas import RetrievalResult
+from video_rag.generation.prompts import format_timestamp
+from video_rag.schemas import RetrievalResult, VideoSource
 
 TIMECODE = r"(?:\d{2,}:)?\d{2}:\d{2}"
 TIMECODE_OR_RANGE = rf"({TIMECODE})(?:[ \t]*[-–—][ \t]*{TIMECODE})?"
@@ -33,17 +34,23 @@ def extract_citations(text: str) -> list[str]:
     return citations
 
 
-def verify_citations(
-    text: str, results: Sequence[RetrievalResult], tolerance_seconds: float = 2.0
-) -> list[str]:
-    valid: list[str] = []
-    for citation in extract_citations(text):
-        seconds = parse_timecode(citation)
-        if any(
-            result.chunk.start - tolerance_seconds
-            <= seconds
-            <= result.chunk.end + tolerance_seconds
-            for result in results
-        ):
-            valid.append(citation)
-    return valid
+def verify_citations(text: str, results: Sequence[RetrievalResult]) -> list[str]:
+    starts = {format_timestamp(item.chunk.start) for item in results}
+    return [stamp for stamp in extract_citations(text) if stamp in starts]
+
+
+def resolve_video_citations(raw: str, sources: dict[str, VideoSource]) -> tuple[str, list[str]]:
+    times = {key: format_timestamp(source.seconds) for key, source in sources.items()}
+    allowed = set(times.values())
+
+    def replace_label(match: re.Match[str]) -> str:
+        stamp = times.get(match[1].upper())
+        return f"[{stamp}]" if stamp else ""
+
+    def check_time(match: re.Match[str]) -> str:
+        stamp = match[1] or match[2]
+        return f"[{stamp}]" if stamp in allowed else ""
+
+    text = SOURCE_MARKER.sub(replace_label, TIMECODE_PATTERN.sub(check_time, raw))
+    text = re.sub(r" +([,.!?])", r"\1", text).strip()
+    return text, extract_citations(text)

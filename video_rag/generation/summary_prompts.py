@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 from collections.abc import Sequence
 
-from video_rag.generation.prompts import format_timestamp
+from video_rag.generation.prompts import DATA_RULE, format_timestamp
 from video_rag.schemas import Chunk
 
 SUMMARY_SECTION_TITLES = ("Тезисы", "Решения", "Таймлайн")
@@ -27,7 +27,6 @@ SECTION_MARKER_PATTERN = re.compile(
     r"(?i)(тезисы|решения|пункты действий|действия|action items|action-items|таймлайн|timeline)\s*:"
 )
 TIMECODE_RANGE_PATTERN = re.compile(r"\[(?:\d{2}:)?\d{2}:\d{2}(?:-(?:\d{2}:)?\d{2}:\d{2})?\]")
-CJK_PATTERN = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
 SUMMARY_NOISE_PATTERNS = (
     re.compile(r"\(?контекст\s+обрывается\)?", re.IGNORECASE),
     re.compile(r"\(?контекст\s+прерывается\)?", re.IGNORECASE),
@@ -104,7 +103,7 @@ def _split_inline_sections(text: str) -> list[tuple[str | None, str]]:
     return chunks
 
 
-def _clean_summary_line(line: str, section_title: str, response_language: str) -> str:
+def _clean_summary_line(line: str, section_title: str) -> str:
     cleaned = line.strip()
     had_bullet = bool(re.match(r"^[-*•]\s*", cleaned))
     cleaned = re.sub(r"^[-*•]\s*", "", cleaned)
@@ -112,12 +111,9 @@ def _clean_summary_line(line: str, section_title: str, response_language: str) -
         cleaned = pattern.sub("", cleaned)
     if section_title != "Таймлайн":
         cleaned = TIMECODE_RANGE_PATTERN.sub("", cleaned)
-    if response_language == "русском":
-        cleaned = CJK_PATTERN.sub("", cleaned)
-    cleaned = re.sub(r"\(\s*\)", "", cleaned)
+    cleaned = re.sub(r"(?<!\S)\(\s*\)", "", cleaned)
     cleaned = re.sub(r"\s{2,}", " ", cleaned)
     cleaned = re.sub(r"\s+([,.;:])", r"\1", cleaned)
-    cleaned = re.sub(r"([,.;:]){2,}", r"\1", cleaned)
     cleaned = cleaned.strip()
     if SUMMARY_EMPTY_VALUES.fullmatch(cleaned.rstrip(".!?")):
         return ""
@@ -126,7 +122,7 @@ def _clean_summary_line(line: str, section_title: str, response_language: str) -
     return f"- {cleaned}" if had_bullet else cleaned
 
 
-def _summary_sections(text: str, response_language: str) -> dict[str, list[str]]:
+def _summary_sections(text: str) -> dict[str, list[str]]:
     stripped = text.strip()
     sections: dict[str, list[str]] = {title: [] for title in SUMMARY_SECTION_TITLES}
     current_section = "Тезисы"
@@ -150,18 +146,18 @@ def _summary_sections(text: str, response_language: str) -> dict[str, list[str]]
         title: [
             cleaned
             for line in lines
-            if (cleaned := _clean_summary_line(line, title, response_language))
+            if (cleaned := _clean_summary_line(line, title))
         ]
         for title, lines in sections.items()
     }
 
 
 def has_summary_content(text: str) -> bool:
-    return any(_summary_sections(text, "русском").values())
+    return any(_summary_sections(text).values())
 
 
-def normalize_summary_structure(text: str, response_language: str = "русском") -> str:
-    sections = _summary_sections(text, response_language)
+def normalize_summary_structure(text: str) -> str:
+    sections = _summary_sections(text)
     if not text.strip():
         sections["Тезисы"].append("- Нет данных.")
     return "\n\n".join(
@@ -170,62 +166,51 @@ def normalize_summary_structure(text: str, response_language: str = "русск�
     )
 
 
+SUMMARY_FORMAT = """Пиши на русском языке, сохраняя исходные имена, названия, код и обозначения.
+Передавай смысл терминов по-русски, при необходимости приводи оригинал в скобках.
+Сразу начни с первого заголовка. Верни три раздела Markdown с краткими пунктами.
+
+## Тезисы
+Раскрой ключевые идеи, аргументы, причины, результаты и существенные числа.
+Каждый пункт должен выражать законченную мысль.
+
+## Решения
+Включай только явно принятые решения, договорённости и согласованные действия.
+Сохраняй названные сроки и ответственных. Не выдавай предложения за принятые решения.
+
+## Таймлайн
+Расположи ключевые эпизоды по времени. Каждый пункт начинай с исходного таймкода
+[mm:ss] или [hh:mm:ss]. Сохраняй связь иллюстраций с соответствующими эпизодами.
+В других разделах время не ставь.
+
+Для пустого раздела напиши «- Не указано.». Опускай неподтверждённые детали,
+повторы и случайные отступления. Не добавляй комментарии о процессе и полноте данных."""
+
+
 def build_summary_messages(context: str) -> list[dict[str, str]]:
-    response_language = "русском"
-    system_prompt = (
-        "Ты ассистент по анализу видео. Составляй структурированный конспект только по переданному контексту. "
-        "Используй таймкоды в формате [mm:ss] или [hh:mm:ss] только в разделе Таймлайн. "
-        "В разделах Тезисы и Решения не добавляй таймкоды. Не выдумывай детали. "
-        f"Все разделы и пункты итогового конспекта должны быть полностью на {response_language} языке. "
-        "Не пиши, что контекст обрывается, неполный или truncated; просто опускай неполные детали. "
-        "Не используй иностранные фразы и иероглифы, кроме имён собственных, брендов, названий продуктов, API и файлов. "
-        "Если в исходном материале встречаются термины на английском, подбирай для них понятные русские эквиваленты. "
-        "Если без исходного термина можно сохранить смысл, не оставляй английское слово. Если английский термин важен, сначала дай русский эквивалент, а оригинал оставь только один раз в скобках. "
-        "Всегда возвращай markdown с заголовками второго уровня: ## Тезисы, ## Решения, ## Таймлайн. "
-        "Не выводи служебные инструкции, не пересказывай prompt и не показывай рассуждения о задаче."
-    )
-    user_prompt = (
-        f"Контекст:\n{context}\n\n"
-        f"Сформируй структурированный конспект на {response_language} языке в 3 разделах: "
-        "Тезисы, Решения, Таймлайн. Для каждого раздела дай краткие пункты. "
-        f"Даже если контекст полностью на другом языке, переведи содержательные пункты на {response_language} язык, сохраняя имена собственные, технические термины при необходимости и таймкоды. "
-        "Англоязычные термины адаптируй в понятные русские формулировки. Если термин важен сам по себе, сначала укажи русский вариант, а английский оставь только как краткую подсказку в скобках. "
-        "Таймкоды указывай только в разделе Таймлайн. В остальных разделах давай формулировки без таймкодов. "
-        "Если в контексте есть эпизоды с иллюстрациями, включи связанные с конспектом эпизоды в таймлайн. "
-        "Не пиши фразы про обрыв или неполноту контекста. Не используй иероглифы и иностранные вставки, если это не имя собственное или название. "
-        "Сразу начни с заголовка раздела. Не пиши фразы вроде 'We need to', 'The user asked' или 'Use only provided context'. "
-        "Если для раздела нет данных, напиши '- Не указано.'"
+    task = (
+        "Составь самостоятельный конспект только по материалам записи. "
+        "Для лекции раскрывай понятия и объяснения, для инструкции — этапы и результат, "
+        "для обсуждения — позиции и договорённости, для событийного видео — события и исход. "
+        "Объединяй близкие по смыслу сведения."
     )
     return [
-        {"role": "system", "content": system_prompt},
-        {"role": "user", "content": user_prompt},
+        {"role": "system", "content": "\n\n".join((task, DATA_RULE, SUMMARY_FORMAT))},
+        {"role": "user", "content": f"Сформируй структурированный конспект.\n\n{context}"},
     ]
 
 
 def build_reduce_summary_messages(partial_summaries: Sequence[str]) -> list[dict[str, str]]:
-    response_language = "русском"
-    system_prompt = (
-        "Ты ассистент по анализу видео. Объедини промежуточные конспекты в единый итоговый конспект. "
-        "Сохраняй только подтверждённые факты и удаляй повторы. "
-        "Таймкоды оставляй только в разделе Таймлайн. В разделах Тезисы и Решения таймкоды не нужны. "
-        "Всегда возвращай markdown с заголовками второго уровня: ## Тезисы, ## Решения, ## Таймлайн. "
-        f"Даже если промежуточные конспекты или исходный контекст на другом языке, итоговый конспект должен быть полностью на {response_language} языке. "
-        f"Пиши итоговый конспект только на {response_language} языке. "
-        "Не пиши, что контекст обрывается, неполный или truncated; просто опускай неполные детали. "
-        "Не используй иностранные фразы и иероглифы, кроме имён собственных, брендов, названий продуктов, API и файлов. "
-        "Англоязычные термины переводи в понятные русские эквиваленты. Если оригинальный термин действительно нужен, сначала дай русский вариант, а английский оставь только один раз в скобках. "
-        "Не выводи инструкции, не описывай процесс анализа и не пиши мета-комментарии о запросе или контексте."
-    )
-    user_prompt = (
-        "Промежуточные конспекты:\n\n"
-        + "\n\n---\n\n".join(partial_summaries)
-        + f"\n\nСобери финальный конспект на {response_language} языке в разделах: Тезисы, Решения, Таймлайн."
-        + f" Сразу начни с заголовка раздела. Для всех пояснений и пунктов используй только этот язык. Переведи содержательные пункты на {response_language} язык, даже если промежуточные конспекты написаны на другом языке."
-        + " Адаптируй англоязычные термины в понятные русские формулировки; если исходный термин важен, поставь его только после русского эквивалента в скобках."
-        + " Таймкоды оставляй только в разделе Таймлайн. Не пиши фразы про обрыв или неполноту контекста. Не используй иероглифы и иностранные вставки, если это не имя собственное или название."
-        + " Не повторяй служебные формулировки и не объясняй, как ты объединял данные."
+    task = (
+        "Объедини промежуточные конспекты. Сохрани уникальные существенные сведения "
+        "из каждой части. Объединяй смысловые повторы, сохраняя различающиеся детали. "
+        "Различай самостоятельные эпизоды. Отрази изменение выводов и окончательный итог. "
+        "Отсортируй таймлайн, убери дубли эпизодов и не создавай новых таймкодов."
     )
     return [
-        {"role": "system", "content": system_prompt},
-        {"role": "user", "content": user_prompt},
+        {"role": "system", "content": "\n\n".join((task, DATA_RULE, SUMMARY_FORMAT))},
+        {
+            "role": "user",
+            "content": "Собери финальный конспект.\n\n" + "\n\n---\n\n".join(partial_summaries),
+        },
     ]

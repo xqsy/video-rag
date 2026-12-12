@@ -27,29 +27,22 @@ def test_normalize_summary_structure_drops_meta_leak_lines() -> None:
 def test_build_summary_messages_uses_russian_for_whole_video_summary() -> None:
     messages = build_summary_messages("The transcript is fully in English.")
 
-    assert "полностью на русском языке" in messages[0]["content"]
-    assert "Даже если контекст полностью на другом языке" in messages[-1]["content"]
+    assert "на русском языке" in messages[0]["content"]
+    assert "The transcript is fully in English." in messages[-1]["content"]
 
 
 def test_build_summary_messages_requires_timeline_only_timecodes() -> None:
-    messages = build_summary_messages("Context")
-
-    assert "Таймкоды указывай только в разделе Таймлайн" in messages[-1]["content"]
-    assert "Пункты действий" not in messages[-1]["content"]
-    assert (
-        "Англоязычные термины адаптируй в понятные русские формулировки" in messages[-1]["content"]
-    )
+    system = build_summary_messages("Context")[0]["content"]
+    assert "В других разделах время не ставь" in system
+    assert "Не выдавай предложения за принятые решения" in system
+    assert "Передавай смысл терминов по-русски" in system
 
 
 def test_build_reduce_summary_messages_uses_russian_for_whole_video_summary() -> None:
     messages = build_reduce_summary_messages(["## Тезисы\n- A fact"])
-
-    assert "только на русском языке" in messages[0]["content"]
-    assert "на русском языке" in messages[-1]["content"]
-    assert (
-        "Даже если промежуточные конспекты или исходный контекст на другом языке"
-        in messages[0]["content"]
-    )
+    assert "на русском языке" in messages[0]["content"]
+    assert "не создавай новых таймкодов" in messages[0]["content"]
+    assert "A fact" in messages[-1]["content"]
 
 
 def test_normalize_summary_structure_parses_inline_sections() -> None:
@@ -92,13 +85,14 @@ def test_normalize_summary_structure_removes_timecodes_outside_timeline() -> Non
     assert "## Таймлайн\n- [02:24-03:17] Эпизод" in summary
 
 
-def test_normalize_summary_structure_drops_truncation_noise_and_cjk() -> None:
+def test_normalize_summary_structure_drops_truncation_noise_but_keeps_names() -> None:
     summary = normalize_summary_structure(
-        "Тезисы\n- Контекст обрывается ([03:39-04:27])\n- Пример: 勃起disfunción\nТаймлайн\n- [03:39-04:27] Финал"
+        "Тезисы\n- Контекст обрывается ([03:39-04:27])\n"
+        "- Компания 腾讯 выпустила обновление.\nТаймлайн\n- [03:39-04:27] Финал"
     )
 
     assert "контекст обрывается" not in summary.lower()
-    assert "勃起" not in summary
+    assert "Компания 腾讯 выпустила обновление." in summary
     assert "## Таймлайн\n- [03:39-04:27] Финал" in summary
 
 

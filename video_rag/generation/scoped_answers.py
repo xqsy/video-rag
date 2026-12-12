@@ -12,7 +12,6 @@ from video_rag.generation.prompts import (
     build_retrieval_query,
     format_timestamp,
     limit_history,
-    normalize_answer_text,
 )
 from video_rag.generation.vision import (
     AFTER_PHRASES,
@@ -144,14 +143,9 @@ class ScopedAnswers:
             "\n\n".join(blocks),
             history,
             response_language="русском",
-            labeled_sources=True,
+            multiple_videos=True,
         )
         system = messages[0]["content"] + SCOPED_VISUAL_ROUTING
-        if library_search:
-            system += (
-                " Используй предыдущие сообщения как контекст разговора."
-                " Отвечай на текущий вопрос и называй видео для каждого цитируемого момента."
-            )
         routing = [{"role": "system", "content": system}, messages[-1]]
         max_tokens = (
             max(settings.answer_max_tokens, settings.library_chat_answer_max_tokens)
@@ -194,6 +188,7 @@ class ScopedAnswers:
                 else None
             )
             raw, images = self.visual_answers.answer_scope(
+                question,
                 bool(direct_request or (marker and marker[1].upper() == "СЕРИЯ")),
                 requested,
                 partial,
@@ -224,10 +219,10 @@ class ScopedAnswers:
         return Answer(
             video_id="",
             question=question,
-            answer_text=normalize_answer_text(text, question, response_language="русском"),
+            answer_text=text.strip(),
             sources=[sources[label] for label in cited_labels],
             frames=images,
-            cited_text=normalize_answer_text(cited_text, question, response_language="русском"),
+            cited_text=cited_text.strip(),
         )
 
     @staticmethod

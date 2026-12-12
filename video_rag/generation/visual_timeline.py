@@ -7,7 +7,8 @@ from typing import TYPE_CHECKING
 from loguru import logger
 
 from video_rag.config import settings
-from video_rag.generation.citations import SOURCE_MARKER, extract_citations
+from video_rag.generation.chat_effort import visual_reasoning_effort
+from video_rag.generation.citations import SOURCE_MARKER
 from video_rag.generation.llm import Message, OpenRouterLLM
 from video_rag.generation.prompts import format_timestamp
 from video_rag.generation.vision import (
@@ -35,7 +36,8 @@ def analyze_visual_timeline(
     images: list[tuple[FrameReference, Path]],
     videos: dict[str, VideoMeta],
     *,
-    sources: dict[str, VideoSource] | None = None,
+    sources: dict[str, VideoSource],
+    question: str,
     fixed_time: bool = False,
     from_end: bool = False,
     after: dict[str, float] | None = None,
@@ -80,15 +82,14 @@ def analyze_visual_timeline(
             excerpts[video_id] = nearby
             if segments and not fixed_time:
                 timelines.append(f"[{video_labels[video_id]}]\n{render_visual_timeline(segments)}")
-        if sources is not None:
-            for frame, _ in images[len(labels) :]:
-                label = f"S{len(sources) + 1}"
-                sources[label] = VideoSource(
-                    **frame.model_dump(),
-                    title=videos[frame.video_id].title,
-                    text=excerpts[frame.video_id],
-                )
-                labels.append(label)
+        for frame, _ in images[len(labels) :]:
+            label = f"S{len(sources) + 1}"
+            sources[label] = VideoSource(
+                **frame.model_dump(),
+                title=videos[frame.video_id].title,
+                text=excerpts[frame.video_id],
+            )
+            labels.append(label)
         excerpt_text = "\n\n".join(
             f"[{video_labels[video_id]}] «{videos[video_id].title}»\n{nearby}"
             for video_id, nearby in excerpts.items()
@@ -100,13 +101,14 @@ def analyze_visual_timeline(
                     messages,
                     images,
                     excerpt_text,
-                    labels or None,
+                    labels,
                     timeline="\n\n".join([catalog_text, *timelines, note])
                     if not fixed_time
                     else "",
                     search_remaining=remaining,
                 ),
                 model=settings.openrouter_vision_model,
+                reasoning_effort=visual_reasoning_effort(question),
                 max_tokens=settings.answer_max_tokens,
             )
         except Exception:
@@ -120,18 +122,12 @@ def analyze_visual_timeline(
         if request is None:
             if not searched:
                 return raw, [frame for frame, _ in images]
-            if labels:
-                cited = {label.upper() for label in SOURCE_MARKER.findall(raw)}
-                selected = [
-                    frame
-                    for (frame, _), label in zip(images, labels, strict=True)
-                    if label in cited
-                ]
-            else:
-                cited = set(extract_citations(raw))
-                selected = [
-                    frame for frame, _ in images if format_timestamp(frame.seconds) in cited
-                ]
+            cited = {label.upper() for label in SOURCE_MARKER.findall(raw)}
+            selected = [
+                frame
+                for (frame, _), label in zip(images, labels, strict=True)
+                if label in cited
+            ]
             return raw, selected or [frame for frame, _ in last_batch]
 
         label, times, partial = request

@@ -68,7 +68,7 @@ def test_openrouter_sends_image_input_to_selected_model(tmp_path) -> None:
         payload = json.loads(request.content)
         assert payload["model"] == "fixture-vision"
         assert "reasoning" not in payload
-        text, image = payload["messages"][0]["content"]
+        text, image = payload["messages"][-1]["content"]
         assert text["type"] == "text"
         assert image == {
             "type": "image_url", "image_url": {"url": "data:image/jpeg;base64,/9j/"},
@@ -173,3 +173,50 @@ def test_isolated_http_transport_converts_helper_exit_to_connection_error(monkey
     with httpx.Client(transport=IsolatedHTTPTransport()) as client:
         with pytest.raises(httpx.ConnectError, match="code 7"):
             client.get("https://fixture.invalid")
+
+
+def test_plan_retries_invalid_json_and_rejects_missing_action() -> None:
+    from unittest.mock import Mock
+
+    from pydantic import ValidationError
+
+    from video_rag.chat.planning import plan_chat
+
+    llm = Mock()
+    llm.generate.side_effect = ["{}", '{"action":"summary"}', "invalid", "invalid"]
+    assert plan_chat(llm, "Конспект", [], [], "", "").action == "summary"
+    assert llm.generate.call_count == 2
+    schema = llm.generate.call_args.kwargs["response_format"]["json_schema"]
+    assert schema["strict"] and "action" in schema["schema"]["required"]
+    with pytest.raises(ValidationError):
+        plan_chat(llm, "Конспект", [], [], "", "")
+    assert llm.generate.call_count == 4
+
+
+def test_plan_with_provider_without_json_schema() -> None:
+    from video_rag.chat.planning import plan_chat
+
+    requests = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        requests.append(payload)
+        if "response_format" in payload:
+            return httpx.Response(400, json={"error": {"message": "Unsupported response_format"}})
+        return httpx.Response(200, json={
+            "id": "test", "object": "chat.completion", "created": 0, "model": payload["model"],
+            "choices": [{
+                "index": 0, "finish_reason": "stop",
+                "message": {"role": "assistant", "content": '{"action":"answer"}'},
+            }],
+        })
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as http_client:
+        llm = OpenRouterLLM(api_key="test-key")
+        llm._client = OpenAI(
+            api_key="test-key", base_url="https://fixture.invalid/api/v1", http_client=http_client,
+        )
+        assert plan_chat(llm, "Что показано?", [], [], "", "").action == "answer"
+    first, fallback = requests
+    assert first.pop("response_format")["type"] == "json_schema"
+    assert first == fallback

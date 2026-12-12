@@ -187,6 +187,7 @@ class KeyFrameExtractor:
                         describe_frame_messages(path),
                         model=model,
                         max_tokens=260,
+                        reasoning_effort="none",
                     )
                 except Exception:
                     logger.exception("Could not describe frame {}", frame_id)

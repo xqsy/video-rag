@@ -82,7 +82,8 @@ def test_visual_chat_routes_speech_images_and_follow_up(
     assert follow_up["answer_text"].startswith("На кадрах остаётся красная линия.")
     assert "[[СЕРИЯ" not in follow_up["answer_text"]
     parts = sent[-1][1][-1]["content"]
-    assert [item["text"] for item in parts[1::2]] == [
+    assert all(item["text"].startswith("[S") for item in parts[1::2])
+    assert [item["text"].split(" ", 1)[1] for item in parts[1::2]] == [
         "Кадр [00:01]",
         "Кадр [00:04]",
         "Кадр [00:06]",

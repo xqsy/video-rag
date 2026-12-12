@@ -11,9 +11,10 @@ def test_frame_description_is_searchable_and_replaced(library, map_payload, monk
     captions = iter(["Красная линия обозначает улицу Лесная.", "Улица Лесная выделена красным."])
     monkeypatch.setattr(settings, "openrouter_vision_model", "fixture-vision")
 
-    def describe(messages, model, max_tokens):
+    def describe(messages, model, max_tokens, reasoning_effort):
+        assert reasoning_effort == "none"
         assert model == "fixture-vision"
-        image = messages[0]["content"][1]["image_url"]["url"]
+        image = messages[-1]["content"][1]["image_url"]["url"]
         assert image.startswith("data:image/jpeg;base64,/9j/")
         return next(captions)
 

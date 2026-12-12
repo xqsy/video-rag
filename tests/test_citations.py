@@ -23,5 +23,5 @@ def test_extract_citations_deduplicates_timecodes() -> None:
 
 def test_verify_citations_filters_invalid_ones() -> None:
     results = [_result(8.0, 20.0), _result(60.0, 80.0, rank=2)]
-    text = "Ответ с [00:10], [01:05] и [03:33]."
-    assert verify_citations(text, results) == ["00:10", "01:05"]
+    text = "Ответ с [00:08], [00:10], [01:00], [01:05] и [03:33]."
+    assert verify_citations(text, results) == ["00:08", "01:00"]

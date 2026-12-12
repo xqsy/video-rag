@@ -52,7 +52,7 @@ class FakeLLM:
             return "Тезисы\n- Итог\nТаймлайн\n- [00:10-00:20] Эпизод"
         if "Собери финальный конспект" in prompt:
             return "Тезисы\n- Финальный итог\nТаймлайн\n- [00:10-00:20] Эпизод"
-        return "Бюджет обсуждался в середине записи [00:12]."
+        return "Бюджет обсуждался в середине записи [S1]."
 
 
 def test_pipeline_answer_returns_verified_citations() -> None:
@@ -60,8 +60,8 @@ def test_pipeline_answer_returns_verified_citations() -> None:
     answer = pipeline.answer("Когда обсуждали бюджет?", "video-1")
 
     assert answer.video_id == "video-1"
-    assert answer.citations == ["00:12"]
-    assert "[00:12]" in answer.answer_text
+    assert answer.citations == ["00:10"]
+    assert "[00:10]" in answer.answer_text
 
 
 @pytest.mark.parametrize(
@@ -143,3 +143,12 @@ def test_pipeline_recovers_from_empty_group_and_empty_merge(monkeypatch) -> None
     assert retry["reasoning_effort"] == "none"
     assert "Decision" in second["messages"][-1]["content"]
     assert merge["reasoning_effort"] == "low"
+
+
+def test_single_chat_preserves_quotes_and_links_only_real_sources() -> None:
+    llm = Mock()
+    llm.generate.return_value = '«Around the World», «Mention @user» [S1]. [S999] [00:12]'
+    answer = VideoRAGPipeline(retriever=FakeRetriever(), llm=llm).answer("Что сказано?", "v")
+    assert answer.answer_text == '«Around the World», «Mention @user» [00:10].'
+    assert answer.citations == ["00:10"]
+    assert "[S1] Фрагмент" in llm.generate.call_args.kwargs["messages"][1]["content"]

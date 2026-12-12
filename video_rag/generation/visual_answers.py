@@ -7,10 +7,9 @@ from typing import TYPE_CHECKING
 from video_rag.generation.citations import (
     extract_citations,
     parse_timecode,
-    verify_citations,
+    resolve_video_citations,
 )
 from video_rag.generation.llm import Message, OpenRouterLLM
-from video_rag.generation.prompts import format_timestamp, normalize_answer_text
 from video_rag.generation.vision import (
     AFTER_PHRASES,
 )
@@ -55,6 +54,7 @@ class VisualAnswers:
 
     def answer_scope(
         self,
+        question: str,
         sequence: bool,
         requested: list[str],
         partial: str,
@@ -121,6 +121,7 @@ class VisualAnswers:
             images,
             videos,
             sources=sources,
+            question=question,
             fixed_time=bool(history_images) or requested_time is not None,
             from_end=from_end,
             after=after,
@@ -153,6 +154,7 @@ class VisualAnswers:
         history: Sequence[tuple[str, str]],
         *,
         from_end: bool = False,
+        sources: dict[str, VideoSource],
         user_time: bool = False,
         scan_chunk: bool = False,
         previous_frames: Sequence[FrameReference] = (),
@@ -160,7 +162,7 @@ class VisualAnswers:
         sequence, requested_time, partial = request
         video = self.library.get_video(video_id)
         if video is None or video.status != "indexed":
-            return self._visual_unavailable(video_id, question, partial, results)
+            return self._visual_unavailable(video_id, question, partial, sources)
 
         images = self.history_images(previous_frames, {video_id: video})
         reusing_images = bool(images)
@@ -184,7 +186,7 @@ class VisualAnswers:
                     video_id,
                     question,
                     partial,
-                    results,
+                    sources,
                     detail="Этот таймкод за пределами видео.",
                 )
             grounded_time = requested_time
@@ -232,28 +234,23 @@ class VisualAnswers:
                 if video.youtube_id and not video.source_path
                 else VISUAL_UNAVAILABLE
             )
-            return self._visual_unavailable(video_id, question, partial, results, detail=detail)
+            return self._visual_unavailable(video_id, question, partial, sources, detail=detail)
         analysis = analyze_visual_timeline(
             self.library,
             self.llm,
             messages,
             images,
             {video_id: video},
+            question=question,
+            sources=sources,
             fixed_time=reusing_images or user_time,
             from_end=from_end,
             after={video_id: previous_time} if use_previous else None,
         )
         if analysis is None:
-            return self._visual_unavailable(video_id, question, partial, results)
+            return self._visual_unavailable(video_id, question, partial, sources)
         content, frames = analysis
-        text = normalize_answer_text(content, question, response_language="русском")
-        frame_times = {format_timestamp(frame.seconds) for frame in frames}
-        verified_speech = set(verify_citations(text, results))
-        citations = [
-            item
-            for item in extract_citations(text)
-            if item in frame_times or item in verified_speech
-        ]
+        text, citations = resolve_video_citations(content, sources)
         return Answer(
             video_id=video_id,
             question=question,
@@ -267,14 +264,14 @@ class VisualAnswers:
         video_id: str,
         question: str,
         partial: str,
-        results: Sequence[RetrievalResult],
+        sources: dict[str, VideoSource],
         *,
         detail: str = VISUAL_UNAVAILABLE,
     ) -> Answer:
-        text = f"{partial}\n\n{detail}".strip()
+        text, citations = resolve_video_citations(f"{partial}\n\n{detail}", sources)
         return Answer(
             video_id=video_id,
             question=question,
             answer_text=text,
-            citations=verify_citations(partial, results),
+            citations=citations,
         )
