@@ -52,9 +52,10 @@ pip install -e ".[dev]"
 
 ```env
 OPENROUTER_API_KEY=your_openrouter_api_key_here
+OPENROUTER_MODEL=nvidia/nemotron-3.5-super-vl:free
 ```
 
-Для смены текстовой модели укажите `OPENROUTER_MODEL` в `.env`. или `video_rag/config.py` , например `nvidia/nemotron-3.5-super-vl:free`
+Для смены текстовой модели укажите `OPENROUTER_MODEL` в `.env`. или `video_rag/config.py` , например `nvidia/nemotron-3.5-super-vl:free`, изначально в `video_rag/config.py` установлена модель требующая наличие баланса OpenRouter: `deepseek/deepseek-v4.1-flash-1017`
 
 ### 5. Проверка установки
 
