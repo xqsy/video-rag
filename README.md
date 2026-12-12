@@ -56,8 +56,6 @@ OPENROUTER_API_KEY=your_openrouter_api_key_here
 
 Для смены текстовой модели укажите `OPENROUTER_MODEL` в `.env`. или `video_rag/config.py` , например `nvidia/nemotron-3.5-super-vl:free`
 
-Вызовы OpenRouter происходят при отправке вопроса, генерации конспекта, определении темы и обработке кадров при настроенной визуальной модели. Загрузка, извлечение ключевых кадров и поиск по библиотеке доступны без ключа. [Документация OpenRouter для изображений](https://openrouter.ai/docs/guides/overview/multimodal/image-understanding)
-
 ### 5. Проверка установки
 
 ```bash
