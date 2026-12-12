@@ -42,7 +42,10 @@ class FakeLLM:
     def __init__(self) -> None:
         self.calls = []
 
-    def generate(self, messages, temperature: float = 0.2, max_tokens: int = 700, *, reasoning_effort=None):
+    def generate(
+        self, messages, temperature: float = 0.2, max_tokens: int = 700, *,
+        reasoning_effort=None, require_complete=False,
+    ):
         self.calls.append({
             "messages": messages, "temperature": temperature, "max_tokens": max_tokens,
             "reasoning_effort": reasoning_effort,
@@ -152,3 +155,20 @@ def test_single_chat_preserves_quotes_and_links_only_real_sources() -> None:
     assert answer.answer_text == '«Around the World», «Mention @user» [00:10].'
     assert answer.citations == ["00:10"]
     assert "[S1] Фрагмент" in llm.generate.call_args.kwargs["messages"][1]["content"]
+
+
+def test_summary_retries_missing_timeline_and_keeps_complete_parts_on_cutoff(monkeypatch):
+    from video_rag.generation.llm import IncompleteModelResponse
+
+    monkeypatch.setattr(settings, "summary_group_size", 2)
+    llm = Mock()
+    llm.generate.side_effect = [
+        "## Тезисы\n- Фраза оборвалась на",
+        "## Тезисы\n- Начало.\n## Таймлайн\n- [00:00] Введение.",
+        "## Тезисы\n- Вывод.\n## Таймлайн\n- [00:20] Итог.",
+        IncompleteModelResponse(),
+    ]
+    summary = VideoRAGPipeline(retriever=FakeRetriever(), llm=llm).summarize("v")
+    assert "оборвалась" not in summary
+    assert "[00:00]" in summary and "[00:20]" in summary
+    assert all(call.kwargs["require_complete"] for call in llm.generate.call_args_list)

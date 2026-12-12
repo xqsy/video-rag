@@ -228,3 +228,71 @@ def test_chat_reads_youtube_frames_on_request_without_automatic_citations(
     assert cached["answer_text"] == "Переписанный текст."
     assert len(cached["frames"]) == 3
     assert len(lookups) == 1 and len(downloads) == 3
+
+
+@pytest.mark.parametrize(
+    ("question", "follow_up_question"),
+    [
+        (
+            "А у нас есть видео про доту? Какие там герои у предметов в конце игры",
+            "Ну вот у самого курседа какие предметы были",
+        ),
+        ("Какие узоры были на ткани в конце урока?", "А на левом краю какие были?"),
+        ("Какая форма у кристалла в конце опыта?", "А какая у второго образца?"),
+    ],
+)
+def test_final_state_checks_frames_without_explicit_request(
+    library, map_payload, monkeypatch, question, follow_up_question
+):
+    from video_rag.schemas import EMPTY_FRAME_ANSWER, Answer
+
+    client, service = library
+    video_id = client.post(
+        "/api/videos/batch", files=[("files", ("match.mp4", map_payload))]
+    ).json()[0]["video_id"]
+    assert service.process_next_job()
+    efforts = []
+
+    def complete(*, messages, reasoning_effort, **kwargs):
+        parts = messages[-1]["content"]
+        if isinstance(parts, str):
+            assert "[[ФИНАЛ S1]]" in messages[0]["content"]
+            message = SimpleNamespace(content="[[ФИНАЛ S1]]")
+            return SimpleNamespace(choices=[SimpleNamespace(finish_reason="stop", message=message)])
+        assert any(part["type"] == "image_url" for part in parts)
+        efforts.append(reasoning_effort)
+        message = SimpleNamespace(content=None)
+        return SimpleNamespace(choices=[SimpleNamespace(finish_reason="length", message=message)])
+
+    llm = OpenRouterLLM(api_key="test-key")
+    monkeypatch.setattr(llm, "_create_completion", complete)
+    pipeline = VideoRAGPipeline(llm=llm, library=service)
+    video = service.get_video(video_id)
+    answer = pipeline.answer_scope(question, [video], library_search=True)
+    assert efforts == ["high", "low"]
+    assert answer.answer_text == EMPTY_FRAME_ANSWER
+    assert [frame.seconds for frame in answer.frames] == [0, 2, 3]
+    saved = Answer.model_validate(dict(answer.model_dump(), answer_text="None", cited_text="None"))
+    assert saved.answer_text == EMPTY_FRAME_ANSWER and saved.cited_text is None
+    follow_up = pipeline.answer_scope(
+        follow_up_question, [video],
+        history=[(question, "В речи нет сведений.")], library_search=True,
+    )
+    assert follow_up.frames == answer.frames
+    assert efforts == ["high", "low"] * 2
+
+
+def test_visible_state_routing_respects_speech_and_time():
+    from video_rag.generation.vision import direct_visual_request
+
+    previous = "Какие были предметы в конце игры?"
+    assert direct_visual_request("Какие предметы упомянули в конце?", previous) is None
+    assert direct_visual_request("А в начале какие предметы?", previous) is None
+    assert direct_visual_request("Какая музыка звучит в конце?", "") is None
+
+
+def test_final_frame_marker_for_single_video():
+    from video_rag.generation.vision import parse_visual_request
+
+    assert parse_visual_request("[[ФИНАЛ]]") == (True, None, "", True)
+    assert parse_visual_request("[[СЕРИЯ 01:15]]") == (True, 75.0, "", False)

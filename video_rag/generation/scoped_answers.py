@@ -153,7 +153,9 @@ class ScopedAnswers:
             else settings.answer_max_tokens
         )
         raw = ""
-        if not history_images:
+        # A known video and an explicit visual target need no text-only routing call.
+        direct_video = self.visual_answers.library and direct_request and len(ready) == 1
+        if not history_images and not direct_video:
             raw = self.llm.generate(
                 routing,
                 temperature=0.2,
@@ -161,6 +163,8 @@ class ScopedAnswers:
                 reasoning_effort=effort,
             ).strip()
         marker = SCOPED_VISUAL_REQUEST.search(raw)
+        if marker and marker[1].upper() == "ФИНАЛ" and requested_time is None:
+            from_end = True
         images = []
         if history_images or marker or (self.visual_answers.library and direct_request):
             requested = marker[2].upper().split() if marker and marker[2] else []
@@ -189,7 +193,7 @@ class ScopedAnswers:
             )
             raw, images = self.visual_answers.answer_scope(
                 question,
-                bool(direct_request or (marker and marker[1].upper() == "СЕРИЯ")),
+                bool(direct_request or (marker and marker[1].upper() != "КАДР")),
                 requested,
                 partial,
                 messages,

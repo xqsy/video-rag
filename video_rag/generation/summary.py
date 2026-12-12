@@ -8,12 +8,16 @@ from openai import APIError
 
 from video_rag.config import settings
 from video_rag.generation.citations import extract_citations
-from video_rag.generation.llm import OpenRouterRateLimitError
+from video_rag.generation.llm import (
+    EmptyModelResponse,
+    IncompleteModelResponse,
+    OpenRouterRateLimitError,
+)
 from video_rag.generation.prompts import format_timestamp
 from video_rag.generation.summary_prompts import (
     build_reduce_summary_messages,
     build_summary_messages,
-    has_summary_content,
+    has_complete_summary,
     normalize_summary_structure,
     render_chunk_context,
 )
@@ -39,6 +43,7 @@ def generate_summary(
         raise ValueError("В индексе нет фрагментов расшифровки для конспекта.")
 
     groups = _group_chunks(chunks, group_size=settings.summary_group_size)
+    video = repository.get_video(video_id) if repository else None
     frames = repository.list_frames(video_id) if repository else []
     logger.info(
         "Summary for {}: {} indexed chunks in {} groups", video_id, len(chunks), len(groups)
@@ -47,7 +52,10 @@ def generate_summary(
     for number, group in enumerate(groups, 1):
         stage = f"group {number}/{len(groups)}"
         partial_summaries.append(
-            _summarize_chunk_group(llm, group, frames, video_id=video_id, stage=stage)
+            _summarize_chunk_group(
+                llm, group, frames, video_id=video_id, stage=stage,
+                title=video.title if video else "",
+            )
         )
     batches = [
         partial_summaries[start : start + SUMMARY_MERGE_BATCH_SIZE]
@@ -84,8 +92,11 @@ def _summarize_chunk_group(
     *,
     video_id: str,
     stage: str,
+    title: str,
 ) -> str:
     context = render_chunk_context(chunks)
+    if title:
+        context = f"Название видео: {title}\n\n{context}"
     chunk_ids = {chunk.chunk_id for chunk in chunks}
     visual_moments = "\n".join(
         f"[{format_timestamp(frame.seconds)}] {frame.description or frame.excerpt}"
@@ -98,20 +109,25 @@ def _summarize_chunk_group(
     retry_message = {
         "role": "user",
         "content": messages[-1]["content"]
-        + "\nПеречисли хотя бы один тезис, если он прямо следует из расшифровки. "
-        "Отдельный раздел может оставаться пустым.",
+        + "\nПредыдущий конспект неполный. Сократи до четырёх коротких тезисов. "
+        "Заверши все разделы, включи таймлайн с исходными таймкодами.",
     }
     for attempt, prompt in enumerate((messages, [messages[0], retry_message]), 1):
-        raw = llm.generate(
-            messages=prompt,
-            temperature=0.2,
-            max_tokens=settings.summary_chunk_max_tokens,
-            reasoning_effort="none",
-        )
+        try:
+            raw = llm.generate(
+                messages=prompt,
+                temperature=0.2,
+                max_tokens=settings.summary_chunk_max_tokens,
+                reasoning_effort="none",
+                require_complete=True,
+            )
+        except (EmptyModelResponse, IncompleteModelResponse) as exc:
+            logger.warning("Summary for {}: {} failed ({})", video_id, stage, type(exc).__name__)
+            continue
         summary = normalize_summary_structure(raw)
         if _log_summary_stage(video_id, f"{stage}, attempt {attempt}", raw, summary):
             return summary
-    raise RuntimeError("Модель вернула пустой конспект для части видео.")
+    raise RuntimeError("Не удалось получить полный конспект с тезисами и таймлайном.")
 
 
 def _merge_summaries(
@@ -137,8 +153,9 @@ def _merge_summaries(
             temperature=0.2,
             max_tokens=settings.summary_reduce_max_tokens,
             reasoning_effort="low",
+            require_complete=True,
         )
-    except (APIError, OpenRouterRateLimitError) as exc:
+    except (APIError, OpenRouterRateLimitError, EmptyModelResponse, IncompleteModelResponse) as exc:
         logger.warning("Summary for {}: {} failed ({})", video_id, stage, type(exc).__name__)
     else:
         summary = normalize_summary_structure(reduced)
@@ -155,9 +172,9 @@ def _merge_summaries(
 
 
 def _log_summary_stage(video_id: str, stage: str, raw: str, summary: str) -> bool:
-    has_content = has_summary_content(summary)
+    has_content = has_complete_summary(summary)
     logger.info(
-        "Summary for {}: {} returned {} characters, has content: {}",
+        "Summary for {}: {} returned {} characters, complete: {}",
         video_id, stage, len(raw), has_content,
     )
     return has_content

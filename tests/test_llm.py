@@ -220,3 +220,35 @@ def test_plan_with_provider_without_json_schema() -> None:
     first, fallback = requests
     assert first.pop("response_format")["type"] == "json_schema"
     assert first == fallback
+
+
+@pytest.mark.parametrize("blank", [None, "None", "null", [], "  "])
+def test_retry_when_final_text_is_missing(blank):
+    from unittest.mock import Mock
+
+    from video_rag.generation.llm import EmptyModelResponse
+
+    llm = OpenRouterLLM(api_key="test-key")
+    empty = Mock(choices=[Mock(message=Mock(content=blank), finish_reason="length")])
+    good = Mock(choices=[Mock(message=Mock(content="Описание"), finish_reason="stop")])
+    llm._create_completion = Mock(side_effect=[empty, good, empty, empty])
+    assert llm.generate([], reasoning_effort="high", max_tokens=1600) == "Описание"
+    retry = llm._create_completion.call_args.kwargs
+    assert retry["reasoning_effort"] == "low"
+    assert retry["max_tokens"] == 3200
+    with pytest.raises(EmptyModelResponse):
+        llm.generate([], reasoning_effort="high")
+    assert llm._create_completion.call_count == 4
+
+
+def test_complete_response_rejects_truncated_text():
+    from unittest.mock import Mock
+
+    from video_rag.generation.llm import IncompleteModelResponse
+
+    llm = OpenRouterLLM(api_key="test-key")
+    choice = Mock(message=Mock(content="Начало конспекта"), finish_reason="length")
+    llm._create_completion = Mock(return_value=Mock(choices=[choice]))
+    with pytest.raises(IncompleteModelResponse):
+        llm.generate([], max_tokens=10000, require_complete=True)
+    llm._create_completion.assert_called_once()

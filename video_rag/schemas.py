@@ -78,6 +78,11 @@ class RetrievalResult(BaseModel):
     rank: int = Field(ge=1)
 
 
+EMPTY_FRAME_ANSWER = (
+    "Кадры найдены, но модель не вернула описание. Попросите ещё раз проверить эти кадры."
+)
+
+
 class Answer(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)
 
@@ -88,6 +93,14 @@ class Answer(BaseModel):
     frames: list[FrameReference] = Field(default_factory=list)
     sources: list[VideoSource] = Field(default_factory=list)
     cited_text: str | None = None
+
+    @model_validator(mode="after")
+    def recover_empty_frame_answer(self):
+        # Older chats may contain str(None) in both fields.
+        if self.frames and self.answer_text.lower() in {"", "none", "null"}:
+            self.answer_text = EMPTY_FRAME_ANSWER
+            self.cited_text = None
+        return self
 
 
 class LibraryChatScope(BaseModel):

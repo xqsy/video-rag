@@ -116,16 +116,17 @@ class VideoRAGPipeline:
         )
         visual_request = parse_visual_request(raw_answer) if self.library else None
         if visual_request:
+            sequence, time, partial, from_end = visual_request
             return self.visual_answers.answer_video(
                 video_id,
                 question,
                 messages,
                 results,
                 frame_hits,
-                visual_request,
+                (sequence, time, partial),
                 limited_history,
                 sources=sources,
-                from_end=bool(VIDEO_END.search(question)),
+                from_end=from_end or bool(VIDEO_END.search(question)),
             )
         normalized_answer, citations = resolve_video_citations(raw_answer, sources)
         return Answer(

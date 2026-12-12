@@ -273,3 +273,21 @@ def test_youtube_frame_format_prefers_hls_when_offered(has_hls):
     with YoutubeDL({"format": FRAME_VIDEO_FORMAT, "quiet": True}) as downloader:
         selected = downloader.process_ie_result(metadata, download=False)
     assert selected["format_id"] == ("hls" if has_hls else "progressive")
+
+
+def test_original_language_with_multiple_auto_dubs():
+    from video_rag.ingest.youtube_captions import caption_tracks, original_language
+
+    info = {
+        "language": "en-US",
+        "automatic_captions": {"ar-orig": ["ar"], "en": ["auto"], "en-orig": ["source"]},
+    }
+    assert original_language(info) == "en-US"
+    assert next(caption_tracks(info, "en-US")) == ["source"]
+    del info["language"]
+    assert original_language(info) is None
+    info["formats"] = [
+        {"language": "ar", "acodec": "opus", "format_note": "Arabic, low"},
+        {"language": "en-US", "acodec": "opus", "format_note": "English original (default), low"},
+    ]
+    assert original_language(info) == "en-US"

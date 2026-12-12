@@ -1,3 +1,5 @@
+import re
+
 from video_rag.ingest.asr import TranscriptionSegment
 
 
@@ -6,7 +8,7 @@ def original_formats(info: dict) -> list[dict]:
         item
         for item in info.get("formats", [])
         if item.get("acodec") not in (None, "none")
-        and "(original)" in (item.get("format_note") or "").lower()
+        and re.search(r"\boriginal\b", item.get("format_note") or "", re.IGNORECASE)
     ]
 
 
@@ -15,17 +17,18 @@ def language_key(code: str) -> str:
 
 
 def original_language(info: dict) -> str | None:
-    return next(
-        (item["language"] for item in original_formats(info) if item.get("language")),
-        None,
-    ) or next(
-        (
-            code.removesuffix("-orig")
-            for code in info.get("automatic_captions", {})
-            if code.endswith("-orig")
-        ),
-        info.get("language"),
-    )
+    for item in original_formats(info):
+        if item.get("language"):
+            return item["language"]
+    if info.get("language"):
+        return info["language"]
+    # YouTube may tag every auto-dub as -orig. Order does not indicate priority.
+    languages = {
+        code.removesuffix("-orig")
+        for code in info.get("automatic_captions", {})
+        if code.endswith("-orig")
+    }
+    return next(iter(languages)) if len(languages) == 1 else None
 
 
 def caption_tracks(info: dict, language: str):
@@ -34,7 +37,11 @@ def caption_tracks(info: dict, language: str):
     for code in sorted(manual, key=lambda value: value != language):
         if language_key(code) == language_key(language):
             yield manual[code]
-    for code in sorted(automatic, key=lambda value: value != f"{language}-orig"):
+
+    def priority(code: str) -> tuple[bool, bool]:
+        return not code.endswith("-orig"), code.removesuffix("-orig") != language
+
+    for code in sorted(automatic, key=priority):
         if language_key(code) == language_key(language):
             yield automatic[code]
 

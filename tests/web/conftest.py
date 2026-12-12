@@ -56,7 +56,10 @@ class FixtureEmbedder:
 
 
 class FixtureLLM:
-    def generate(self, messages, temperature=0.2, max_tokens=1200, *, reasoning_effort=None):
+    def generate(
+        self, messages, temperature=0.2, max_tokens=1200, *,
+        reasoning_effort=None, require_complete=False,
+    ):
         assert "на русском языке" in messages[0]["content"]
         prompt = messages[-1]["content"]
         assert "Trasa prowadzi przez most." in prompt or "Посмотрите на карту." in prompt

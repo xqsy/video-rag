@@ -35,7 +35,7 @@ def test_build_summary_messages_requires_timeline_only_timecodes() -> None:
     system = build_summary_messages("Context")[0]["content"]
     assert "В других разделах время не ставь" in system
     assert "Не выдавай предложения за принятые решения" in system
-    assert "Передавай смысл терминов по-русски" in system
+    assert "Не дублируй перевод" in system
 
 
 def test_build_reduce_summary_messages_uses_russian_for_whole_video_summary() -> None:

@@ -15,6 +15,14 @@ from video_rag.config import settings
 Message = dict[str, Any]
 
 
+class IncompleteModelResponse(RuntimeError):
+    """Output stopped at the token limit."""
+
+
+class EmptyModelResponse(RuntimeError):
+    """The provider returned no usable final text after a retry."""
+
+
 class OpenRouterRateLimitError(RuntimeError):
     pass
 
@@ -29,6 +37,8 @@ def _is_rate_limit_error(exc: Exception) -> bool:
 
 
 def _should_retry_exception(exc: Exception) -> bool:
+    if isinstance(exc, EmptyModelResponse | IncompleteModelResponse):
+        return False
     return not _is_rate_limit_error(exc)
 
 
@@ -80,30 +90,32 @@ class OpenRouterLLM:
         *,
         reasoning_effort: str | None = None,
         response_format: dict | None = None,
+        require_complete: bool = False,
     ) -> str:
         requested_model = model or self.model
-        response = self._create_completion(
-            model=requested_model,
-            messages=messages,
-            temperature=temperature,
-            max_tokens=max_tokens,
-            reasoning_effort=reasoning_effort,
-            response_format=response_format,
-        )
-        choice = response.choices[0] if response.choices else None
-        if choice is not None and getattr(choice, "finish_reason", None) == "length" and max_tokens < 4800:
+        for attempt in range(2):
             response = self._create_completion(
                 model=requested_model,
                 messages=messages,
                 temperature=temperature,
-                max_tokens=min(max_tokens * 2, 4800),
+                max_tokens=max_tokens,
                 reasoning_effort=reasoning_effort,
                 response_format=response_format,
             )
             choice = response.choices[0] if response.choices else None
-        if choice is None or choice.message is None:
-            raise RuntimeError("OpenRouter returned an empty response")
-        return self._coerce_content(choice.message.content)
+            message = getattr(choice, "message", None)
+            text = self._coerce_content(getattr(message, "content", None))
+            empty = text.lower() in {"", "none", "null"}
+            truncated = getattr(choice, "finish_reason", None) == "length"
+            if require_complete and truncated:
+                raise IncompleteModelResponse("Ответ оборвался из-за ограничения длины.")
+            if not empty and (attempt or not truncated or max_tokens >= 4800):
+                return text
+            if empty and reasoning_effort == "high":
+                reasoning_effort = "low"
+            if max_tokens < 4800:
+                max_tokens = min(max_tokens * 2, 4800)
+        raise EmptyModelResponse("Модель не вернула текст ответа. Повторите запрос.")
 
     def stream_generate(
         self,
@@ -228,4 +240,4 @@ class OpenRouterLLM:
                 if isinstance(item, dict) and item.get("text"):
                     parts.append(str(item["text"]))
             return "".join(parts).strip()
-        return str(content).strip()
+        return ""

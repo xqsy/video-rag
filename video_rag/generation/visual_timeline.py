@@ -9,7 +9,7 @@ from loguru import logger
 from video_rag.config import settings
 from video_rag.generation.chat_effort import visual_reasoning_effort
 from video_rag.generation.citations import SOURCE_MARKER
-from video_rag.generation.llm import Message, OpenRouterLLM
+from video_rag.generation.llm import EmptyModelResponse, Message, OpenRouterLLM
 from video_rag.generation.prompts import format_timestamp
 from video_rag.generation.vision import (
     parse_visual_search,
@@ -17,7 +17,7 @@ from video_rag.generation.vision import (
     visual_answer_messages,
 )
 from video_rag.ingest.frames import sample_frames_at
-from video_rag.schemas import FrameReference, VideoMeta, VideoSource
+from video_rag.schemas import EMPTY_FRAME_ANSWER, FrameReference, VideoMeta, VideoSource
 
 if TYPE_CHECKING:
     from video_rag.services import VideoLibraryService
@@ -111,6 +111,9 @@ def analyze_visual_timeline(
                 reasoning_effort=visual_reasoning_effort(question),
                 max_tokens=settings.answer_max_tokens,
             )
+        except EmptyModelResponse:
+            logger.warning("No final text for {} video frames after retry", len(images))
+            return EMPTY_FRAME_ANSWER, [frame for frame, _ in last_batch]
         except Exception:
             logger.exception("Could not analyze video frames")
             return (
